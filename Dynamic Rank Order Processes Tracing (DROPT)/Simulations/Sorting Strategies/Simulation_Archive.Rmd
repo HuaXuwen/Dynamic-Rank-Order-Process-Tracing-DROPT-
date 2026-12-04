@@ -1,0 +1,1648 @@
+---
+title: "R Notebook"
+output: html_notebook
+---
+
+This is an [R Markdown](http://rmarkdown.rstudio.com) Notebook. When you execute code within the notebook, the results appear beneath the code. 
+
+Try executing this chunk by clicking the *Run* button within the chunk or by placing your cursor inside it and pressing *Cmd+Shift+Enter*. 
+
+---
+title: "Drag and Drop Lottery (Preference) Main Study (N=200)"
+date: "`r format(Sys.time(), '%d %B, %Y')`"
+output: 
+  html_document:
+    df_print: paged 
+    toc: true
+    toc_depth: 4
+    toc_float: 
+      collapsed: true
+    code_folding: hide
+  html_notebook: 
+    toc: yes
+    toc_depth: '4'
+---
+
+<style type="text/css">
+  body{
+  font-size: 12pt;
+  font-family: times;
+  line-height: 200%;
+}
+h1 {
+  font-size: 24pt;
+  font-weight: 800;
+}
+h2 {
+  font-size: 20pt;
+  font-weight: 800;
+}
+
+h3 {
+  font-size: 16pt;
+  font-weight: 800;
+}
+
+</style>
+
+
+# Setup, Filter, General Descriptives
+
+```{r setup, include = F}
+rm(list =ls())
+# install.packages("estimatr")
+library(tidyverse)
+library(psych)
+library(sjPlot)
+library(ordinal)
+library(lme4)
+library(lmerTest)
+library(patchwork)
+library(ggrepel)
+library(purrr)
+library(GGally)
+library(ggpubr)
+library(estimatr)
+
+#### functions ####
+'%notin%' <- Negate('%in%')
+select <- dplyr::select
+na_check <- function(df) {
+  sapply(df, function(x) sum(is.na(x)))
+}
+
+# adjust notebook setup to remove any warning or message in the final knitted html output. 
+
+knitr::opts_chunk$set(
+	message = FALSE,
+	warning = FALSE
+)
+
+select <- dplyr::select
+```
+
+
+```{r}
+
+## Getting started ##
+## generate simulation data
+
+```
+
+```{r}
+move_item_to_position <- function(order, item, new_pos) {
+  old_pos <- match(item, order)
+  order_without_item <- order[-old_pos]
+  append(order_without_item, values = item, after = new_pos - 1)
+}
+
+make_all_state <- function(old_order, moved_item, new_pos) {
+  order_without_item <- old_order[old_order != moved_item]
+  
+  order_with_blank <- append(
+    order_without_item,
+    values = "",
+    after = new_pos - 1
+  )
+  
+  paste(c(moved_item, order_with_blank), collapse = ",")
+}
+
+simulate_selection_one <- function(initial_order, target_order = c(6, 5, 4, 3, 2, 1)) {
+  
+  current_order <- initial_order
+  
+  # Keep 0 only for the initial state
+  prob_chunks <- c(
+    paste0("{0; ", paste(current_order, collapse = ","), "}")
+  )
+  
+  all_chunks <- c(
+    paste0("{0; ", paste(current_order, collapse = ","), "}")
+  )
+  
+  move_log <- list()
+  step <- 0
+  
+  for (target_pos in seq_along(target_order)) {
+    
+    target_item <- target_order[target_pos]
+    current_pos <- match(target_item, current_order)
+    
+    if (current_pos != target_pos) {
+      
+      old_order <- current_order
+      new_pos <- target_pos
+      
+      current_order <- move_item_to_position(
+        order = current_order,
+        item = target_item,
+        new_pos = new_pos
+      )
+      
+      step <- step + 1
+      
+      # No timestamps after the first chunk
+      prob_chunks <- c(
+        prob_chunks,
+        paste0("{", paste(current_order, collapse = ","), "}")
+      )
+      
+      all_chunks <- c(
+        all_chunks,
+        paste0("{", make_all_state(old_order, target_item, new_pos), "}")
+      )
+      
+      move_log[[step]] <- data.frame(
+        step = step,
+        moved_item = target_item,
+        old_order = paste(old_order, collapse = ""),
+        new_order = paste(current_order, collapse = ""),
+        old_pos = current_pos,
+        new_pos = new_pos,
+        stringsAsFactors = FALSE
+      )
+    }
+  }
+  
+  data.frame(
+    algorithm = "selection_sort",
+    initial_order = paste(initial_order, collapse = ""),
+    target_order = paste(target_order, collapse = ""),
+    RankProcess_Prob = paste(prob_chunks, collapse = " "),
+    RankProcess_all_Prob = paste(all_chunks, collapse = " "),
+    stringsAsFactors = FALSE
+  )
+}
+# all 6! = 720 possible initial orders
+all_initial_orders <- gtools::permutations(
+  n = 6,
+  r = 6,
+  v = 1:6
+)
+
+selection_all_6 <- map_dfr(seq_len(nrow(all_initial_orders)), function(i) {
+  simulate_selection_one(
+    initial_order = all_initial_orders[i, ]
+  )
+})
+
+nrow(selection_all_6) # 720
+
+
+```
+
+## Selection Sort
+
+```{r}
+
+clean_simulation_output <- function(sim_dat,
+                                    rank_col = "RankProcess_Prob",
+                                    rank_all_col = "RankProcess_all_Prob",
+                                    items = 1:6) {
+  
+  library(dplyr)
+  library(tidyr)
+  library(stringr)
+  
+  sim_dat <- sim_dat %>%
+    mutate(sim_id = paste0(algorithm, "_", initial_order))
+  
+  parse_order_vec <- function(x) {
+    x <- as.character(x)
+    x <- str_trim(x)
+    
+    if (str_detect(x, ",")) {
+      as.integer(str_split(x, ",")[[1]])
+    } else {
+      as.integer(str_split(x, "")[[1]])
+    }
+  }
+  
+  parse_rank_process <- function(dat) {
+    dat %>%
+      select(sim_id, algorithm, initial_order, target_order, all_of(rank_col)) %>%
+      separate_rows(all_of(rank_col), sep = "\\}") %>%
+      mutate(
+        chunk = str_remove_all(.data[[rank_col]], "\\{"),
+        chunk = str_trim(chunk)
+      ) %>%
+      filter(chunk != "") %>%
+      group_by(sim_id) %>%
+      mutate(
+        step = row_number() - 1,
+        order = if_else(
+          step == 0,
+          str_trim(str_remove(chunk, "^0;")),
+          chunk
+        )
+      ) %>%
+      ungroup() %>%
+      select(sim_id, algorithm, initial_order, target_order, step, order)
+  }
+  
+  parse_rank_process_all <- function(dat) {
+    dat %>%
+      select(sim_id, all_of(rank_all_col)) %>%
+      separate_rows(all_of(rank_all_col), sep = "\\}") %>%
+      mutate(
+        chunk = str_remove_all(.data[[rank_all_col]], "\\{"),
+        chunk = str_trim(chunk)
+      ) %>%
+      filter(chunk != "") %>%
+      group_by(sim_id) %>%
+      mutate(
+        step = row_number() - 1,
+        order_all = if_else(
+          step == 0,
+          str_trim(str_remove(chunk, "^0;")),
+          chunk
+        ),
+        item_moved = if_else(
+          step == 0,
+          NA_integer_,
+          as.integer(str_extract(order_all, "^\\d+"))
+        )
+      ) %>%
+      ungroup() %>%
+      select(sim_id, step, order_all, item_moved)
+  }
+  
+  rank_data <- parse_rank_process(sim_dat)
+  rank_all_data <- parse_rank_process_all(sim_dat)
+  
+  cleaned <- rank_data %>%
+    left_join(rank_all_data, by = c("sim_id", "step")) %>%
+    group_by(sim_id) %>%
+    mutate(old_order = lag(order)) %>%
+    ungroup()
+  
+  move_level <- cleaned %>%
+    filter(step != 0) %>%
+    rowwise() %>%
+    mutate(
+      old_pos = match(item_moved, parse_order_vec(old_order)),
+      new_pos = match(item_moved, parse_order_vec(order)),
+      distance = new_pos - old_pos,
+      distance_abs = abs(distance)
+    ) %>%
+    ungroup()
+  
+  max_step_df <- cleaned %>%
+    group_by(sim_id, algorithm, initial_order, target_order) %>%
+    summarise(
+      max_step = max(step),
+      .groups = "drop"
+    )
+  
+  all_items_grid <- max_step_df %>%
+    tidyr::expand_grid(item_moved = items)
+  
+  count_df <- move_level %>%
+    count(
+      sim_id,
+      algorithm,
+      initial_order,
+      target_order,
+      item_moved,
+      name = "drag_count"
+    )
+  
+  # First move for each moved item only
+  first_move_df <- move_level %>%
+    arrange(sim_id, item_moved, step) %>%
+    group_by(sim_id, algorithm, initial_order, target_order, item_moved) %>%
+    filter(row_number() == 1) %>%
+    ungroup() %>%
+    transmute(
+      sim_id,
+      algorithm,
+      initial_order,
+      target_order,
+      item_moved,
+      first_move_order = step,
+      drag_distance = distance,
+      drag_distance_abs = distance_abs
+    )
+  
+  # Compute relative drag order among moved items only
+  moved_order_df <- first_move_df %>%
+    arrange(sim_id, first_move_order) %>%
+    group_by(sim_id, algorithm, initial_order, target_order) %>%
+    mutate(
+      drag_order = row_number()
+    ) %>%
+    ungroup()
+  
+  # Max moved drag order per simulated path
+  max_moved_order_df <- moved_order_df %>%
+    group_by(sim_id, algorithm, initial_order, target_order) %>%
+    summarise(
+      max_moved_order = max(drag_order),
+      .groups = "drop"
+    )
+  
+  summary <- all_items_grid %>%
+    left_join(
+      count_df,
+      by = c("sim_id", "algorithm", "initial_order", "target_order", "item_moved")
+    ) %>%
+    left_join(
+      moved_order_df %>%
+        select(
+          sim_id,
+          algorithm,
+          initial_order,
+          target_order,
+          item_moved,
+          first_move_order,
+          drag_distance,
+          drag_distance_abs,
+          drag_order
+        ),
+      by = c("sim_id", "algorithm", "initial_order", "target_order", "item_moved")
+    ) %>%
+    left_join(
+      max_moved_order_df,
+      by = c("sim_id", "algorithm", "initial_order", "target_order")
+    ) %>%
+    mutate(
+      drag_count = replace_na(drag_count, 0L),
+      drag_distance = replace_na(drag_distance, 0),
+      drag_distance_abs = replace_na(drag_distance_abs, 0),
+      max_moved_order = replace_na(max_moved_order, 0L),
+      drag_order = if_else(
+        is.na(drag_order),
+        max_moved_order + 1L,
+        drag_order
+      ),
+      initial_position = mapply(
+        function(init, item) match(item, parse_order_vec(init)),
+        initial_order,
+        item_moved
+      ),
+      drag_count_ind = if_else(drag_count > 0, 1, 0)
+    ) %>%
+    select(
+      algorithm,
+      initial_order,
+      target_order,
+      item_moved,
+      initial_position,
+      drag_count,
+      drag_count_ind,
+      drag_distance,
+      drag_distance_abs,
+      drag_order,
+      first_move_raw_step = first_move_order,
+      sim_id,
+      max_step
+    )
+  
+  list(
+    cleaned = cleaned,
+    move_level = move_level,
+    summary = summary
+  )
+}
+
+selection_result <- clean_simulation_output(selection_all_6)
+
+selection_cleaned <- selection_result$cleaned
+selection_move_level <- selection_result$move_level
+selection_summary <- selection_result$summary
+
+
+selection_summary<- selection_summary %>% mutate(drag_count_ind = case_when(
+  drag_count>=1 ~ 1,
+  TRUE ~ 0
+))
+
+
+
+selection_result <- clean_simulation_output(selection_all_6)
+selection_cleaned <- selection_result$cleaned
+selection_move_level <- selection_result$move_level
+selection_summary <- selection_result$summary
+
+
+```
+
+
+## Bubble Sort
+
+```{r}
+simulate_bubble_one <- function(initial_order, target_order = c(6, 5, 4, 3, 2, 1)) {
+  
+  current_order <- initial_order
+  
+  prob_chunks <- c(
+    paste0("{0; ", paste(current_order, collapse = ","), "}")
+  )
+  
+  all_chunks <- c(
+    paste0("{0; ", paste(current_order, collapse = ","), "}")
+  )
+  
+  step <- 0
+  
+  # target rank: lower number means should appear earlier
+  target_rank <- setNames(seq_along(target_order), target_order)
+  
+  repeat {
+    
+    swapped <- FALSE
+    
+    for (i in 1:(length(current_order) - 1)) {
+      
+      left_item <- current_order[i]
+      right_item <- current_order[i + 1]
+      
+      # If left item should actually come after right item, swap them
+      if (target_rank[as.character(left_item)] > target_rank[as.character(right_item)]) {
+        
+        old_order <- current_order
+        
+        # Treat the moved item as the right item moving one position up
+        moved_item <- right_item
+        old_pos <- i + 1
+        new_pos <- i
+        
+        current_order[c(i, i + 1)] <- current_order[c(i + 1, i)]
+        
+        step <- step + 1
+        swapped <- TRUE
+        
+        prob_chunks <- c(
+          prob_chunks,
+          paste0("{", paste(current_order, collapse = ","), "}")
+        )
+        
+        all_chunks <- c(
+          all_chunks,
+          paste0("{", make_all_state(old_order, moved_item, new_pos), "}")
+        )
+      }
+    }
+    
+    if (!swapped) break
+  }
+  
+  data.frame(
+    algorithm = "bubble_sort",
+    initial_order = paste(initial_order, collapse = ""),
+    target_order = paste(target_order, collapse = ""),
+    RankProcess_Prob = paste(prob_chunks, collapse = " "),
+    RankProcess_all_Prob = paste(all_chunks, collapse = " "),
+    stringsAsFactors = FALSE
+  )
+}
+
+bubble_all_6 <- map_dfr(seq_len(nrow(all_initial_orders)), function(i) {
+  simulate_bubble_one(
+    initial_order = all_initial_orders[i, ]
+  )
+})
+
+nrow(bubble_all_6) # 720
+
+bubble_all_6
+
+bubble_result <- clean_simulation_output(bubble_all_6)
+
+bubble_cleaned <- bubble_result$cleaned
+bubble_move_level <- bubble_result$move_level
+bubble_summary <- bubble_result$summary
+
+bubble_summary<- bubble_summary %>% mutate(drag_count_ind = case_when(
+  drag_count>=1 ~ 1,
+  TRUE ~ 0
+))
+
+
+summary(lm(drag_distance~item_moved+as.factor(initial_position),bubble_summary))
+bubble_summary$drag_order.f<-as.factor(bubble_summary$drag_order)
+
+summary(clm(
+  drag_order.f ~ item_moved + factor(initial_position),
+  data = bubble_summary
+))
+
+
+
+```
+
+
+## Randomized Selection Sort
+
+```{r}
+simulate_random_selection_one <- function(initial_order,
+                                          target_order = c(6, 5, 4, 3, 2, 1)) {
+  
+  current_order <- as.integer(initial_order)
+  target_order <- as.integer(target_order)
+  
+  prob_chunks <- c(
+    paste0("{0; ", paste(current_order, collapse = ","), "}")
+  )
+  
+  all_chunks <- c(
+    paste0("{0; ", paste(current_order, collapse = ","), "}")
+  )
+  
+  step <- 0
+  
+  while (!all(current_order == target_order)) {
+    
+    # Items not currently in their final target position
+    misplaced_items <- current_order[current_order != target_order]
+    
+    # Safety check: if nothing is misplaced, stop
+    if (length(misplaced_items) == 0) break
+    
+    # Randomly pick one misplaced item safely
+    target_item <- misplaced_items[sample(seq_along(misplaced_items), size = 1)]
+    
+    target_pos <- match(target_item, target_order)
+    current_pos <- match(target_item, current_order)
+    
+    old_order <- current_order
+    new_pos <- target_pos
+    
+    current_order <- move_item_to_position(
+      order = current_order,
+      item = target_item,
+      new_pos = new_pos
+    )
+    
+    step <- step + 1
+    
+    prob_chunks <- c(
+      prob_chunks,
+      paste0("{", paste(current_order, collapse = ","), "}")
+    )
+    
+    all_chunks <- c(
+      all_chunks,
+      paste0("{", make_all_state(old_order, target_item, new_pos), "}")
+    )
+  }
+  
+  data.frame(
+    algorithm = "random_selection_sort",
+    initial_order = paste(initial_order, collapse = ""),
+    target_order = paste(target_order, collapse = ""),
+    RankProcess_Prob = paste(prob_chunks, collapse = " "),
+    RankProcess_all_Prob = paste(all_chunks, collapse = " "),
+    stringsAsFactors = FALSE
+  )
+}
+
+set.seed(123)
+
+random_selection_all_6 <- map_dfr(seq_len(nrow(all_initial_orders)), function(i) {
+  simulate_random_selection_one(
+    initial_order = all_initial_orders[i, ]
+  )
+})
+
+nrow(random_selection_all_6)
+# 720
+
+random_selection_result <- clean_simulation_output(random_selection_all_6)
+
+random_selection_cleaned <- random_selection_result$cleaned
+random_selection_move_level <- random_selection_result$move_level
+random_selection_summary <- random_selection_result$summary
+
+random_selection_summary<- random_selection_summary %>% mutate(drag_count_ind = case_when(
+  drag_count>=1 ~ 1,
+  TRUE ~ 0
+))
+
+
+summary(lm(drag_order~item_moved+initial_position,random_selection_summary))
+random_selection_move_level
+```
+
+## Insertion Sort
+
+```{r}
+simulate_insertion_one <- function(initial_order, target_order = c(6, 5, 4, 3, 2, 1)) {
+  
+  current_order <- initial_order
+  
+  prob_chunks <- c(
+    paste0("{0; ", paste(current_order, collapse = ","), "}")
+  )
+  
+  all_chunks <- c(
+    paste0("{0; ", paste(current_order, collapse = ","), "}")
+  )
+  
+  step <- 0
+  
+  # target rank: lower number means should appear earlier
+  target_rank <- setNames(seq_along(target_order), target_order)
+  
+  # insertion sort, implemented as direct drag-to-insert
+  for (i in 2:length(current_order)) {
+    
+    moved_item <- current_order[i]
+    
+    # already-sorted left portion
+    left_part <- current_order[1:(i - 1)]
+    
+    # find where moved_item should be inserted within the left portion
+    insert_pos <- 1
+    
+    while (
+      insert_pos <= length(left_part) &&
+      target_rank[as.character(left_part[insert_pos])] < target_rank[as.character(moved_item)]
+    ) {
+      insert_pos <- insert_pos + 1
+    }
+    
+    # only move if the item needs to go left
+    if (insert_pos < i) {
+      
+      old_order <- current_order
+      old_pos <- i
+      new_pos <- insert_pos
+      
+      # remove moved item from old position
+      current_order <- current_order[-old_pos]
+      
+      # insert moved item at new position
+      current_order <- append(
+        current_order,
+        values = moved_item,
+        after = new_pos - 1
+      )
+      
+      step <- step + 1
+      
+      prob_chunks <- c(
+        prob_chunks,
+        paste0("{", paste(current_order, collapse = ","), "}")
+      )
+      
+      all_chunks <- c(
+        all_chunks,
+        paste0("{", make_all_state(old_order, moved_item, new_pos), "}")
+      )
+    }
+  }
+  
+  data.frame(
+    algorithm = "insertion_sort",
+    initial_order = paste(initial_order, collapse = ""),
+    target_order = paste(target_order, collapse = ""),
+    RankProcess_Prob = paste(prob_chunks, collapse = " "),
+    RankProcess_all_Prob = paste(all_chunks, collapse = " "),
+    stringsAsFactors = FALSE
+  )
+}
+
+insertion_all_6 <- map_dfr(seq_len(nrow(all_initial_orders)), function(i) {
+  simulate_insertion_one(
+    initial_order = all_initial_orders[i, ]
+  )
+})
+
+nrow(insertion_all_6) # should be 720
+
+insertion_all_6
+
+insertion_result <- clean_simulation_output(insertion_all_6)
+
+insertion_cleaned <- insertion_result$cleaned
+insertion_move_level <- insertion_result$move_level
+insertion_summary <- insertion_result$summary
+
+insertion_summary
+
+insertion_move_level
+
+
+```
+
+
+### Plots
+
+```{r}
+library(dplyr)
+library(tidyr)
+library(stringr)
+library(ggplot2)
+library(patchwork)
+
+# Helper: parse order strings like "654321" or "6,5,4,3,2,1"
+parse_order_vec <- function(x) {
+  x <- as.character(x)
+  x <- str_trim(x)
+  
+  if (str_detect(x, ",")) {
+    as.integer(str_split(x, ",")[[1]])
+  } else {
+    as.integer(str_split(x, "")[[1]])
+  }
+}
+
+# Create rank summary from cleaned trajectory data
+make_rank_summary <- function(cleaned_df, items = 1:6) {
+  
+  max_plot_step <- max(cleaned_df$step, na.rm = TRUE)
+  
+  cleaned_completed <- cleaned_df %>%
+    group_by(sim_id) %>%
+    complete(step = 0:max_plot_step) %>%
+    arrange(sim_id, step) %>%
+    fill(algorithm, initial_order, target_order, order, .direction = "down") %>%
+    ungroup()
+  
+  rank_long <- cleaned_completed %>%
+    rowwise() %>%
+    mutate(order_vec = list(parse_order_vec(order))) %>%
+    ungroup() %>%
+    select(sim_id, algorithm, initial_order, target_order, step, order_vec) %>%
+    unnest_longer(order_vec, values_to = "item") %>%
+    group_by(sim_id, step) %>%
+    mutate(rank_position = row_number()) %>%
+    ungroup()
+  
+  rank_summary <- rank_long %>%
+    group_by(algorithm, step, item) %>%
+    summarise(
+      mean_rank = mean(rank_position, na.rm = TRUE),
+      se_rank = sd(rank_position, na.rm = TRUE) / sqrt(n()),
+      n = n(),
+      .groups = "drop"
+    )
+  
+  return(rank_summary)
+}
+
+library(ggrepel)
+
+make_rank_trajectory_plot <- function(
+    rank_summary, 
+    plot_title
+) {
+  
+  label_df <- rank_summary %>%
+    group_by(item) %>%
+    filter(step == max(step, na.rm = TRUE)) %>%
+    ungroup()
+  
+  ggplot(
+    rank_summary,
+    aes(
+      x = step,
+      y = mean_rank,
+      group = factor(item)
+    )
+  ) +
+    geom_errorbar(
+      aes(
+        ymin = mean_rank - se_rank,
+        ymax = mean_rank + se_rank
+      ),
+      width = 0.08,
+      linewidth = 0.45,
+      color = "black"
+    ) +
+    geom_line(linewidth = 1.05, color = "black") +
+    geom_point(size = 2.1, color = "black") +
+    geom_text_repel(
+      data = label_df,
+      aes(label = item),
+      nudge_x = 0.25,
+      direction = "y",
+      hjust = 0,
+      segment.color = NA,
+      size = 4.8,
+      fontface = "bold"
+    ) +
+    scale_y_reverse(
+      breaks = 1:6,
+      limits = c(6, 1)
+    ) +
+    scale_x_continuous(
+      breaks = 0:4,
+      limits = c(0, 4.4),
+      labels = c("Initial", "1", "2", "3", "4")
+    ) +
+    labs(
+      title = plot_title,
+      x = NULL,
+      y = NULL
+    ) +
+    theme_classic(base_size = 14) +
+    theme(
+      plot.title = element_text(face = "bold", size = 15, hjust = 0.5),
+      axis.text = element_text(size = 12),
+      axis.line = element_line(linewidth = 0.5),
+      axis.ticks = element_line(linewidth = 0.5),
+      legend.position = "none",
+      plot.margin = margin(5, 16, 5, 8)
+    )
+}
+```
+
+
+```{r}
+selection_rank_summary <- make_rank_summary(selection_cleaned)
+bubble_rank_summary <- make_rank_summary(bubble_cleaned)
+random_selection_rank_summary <- make_rank_summary(random_selection_cleaned)
+insertion_rank_summary <- make_rank_summary(insertion_cleaned)
+```
+
+#### Mean Rank Over Steps
+
+```{r}
+library(cowplot)
+
+Selection_Plot <- make_rank_trajectory_plot(selection_rank_summary%>%
+    filter(step <= 4), "Selection Sort")
+Bubble_Plot <- make_rank_trajectory_plot(bubble_rank_summary%>%
+    filter(step <= 4), "Bubble Sort")
+Random_Selection_Plot <- make_rank_trajectory_plot(random_selection_rank_summary%>%
+    filter(step <= 4), "Randomized Selection Sort")
+Insertion_Plot <- make_rank_trajectory_plot(insertion_rank_summary%>%
+    filter(step <= 4), "Insertion Sort")
+Main_Plots <- 
+  (Selection_Plot | Bubble_Plot) /
+  (Random_Selection_Plot | Insertion_Plot) +
+  plot_layout(guides = "collect") &
+  theme(
+    legend.position = "right",
+    plot.margin = margin(2, 4, 2, 4)
+  )
+
+All_Algorithm_Plots <- cowplot::ggdraw(Main_Plots) +
+  cowplot::draw_label(
+    "Mean rank",
+    x = -0.01, y = 0.53,
+    angle = 90,
+    fontface = "bold",
+    size = 15
+  ) +
+  cowplot::draw_label(
+    "Step",
+    x = 0.50, y = 0,
+    fontface = "bold",
+    size = 15
+  ) +
+  theme(
+    plot.margin = margin(18, 20, 20, 34)
+  )
+
+All_Algorithm_Plots
+
+ggsave(
+  filename = "sorting_strategy_simulation.png",
+  plot = All_Algorithm_Plots,
+  width = 9,
+  height = 6,
+  dpi = 300,
+  bg = "white"
+)
+
+```
+#### Aggregate Drag and Drop Measures
+
+```{r}
+
+library(dplyr)
+library(tidyr)
+library(ggplot2)
+library(patchwork)
+
+# -----------------------------
+# 0. Read Study 1A data if needed
+# -----------------------------
+
+# DROPT_1A_combined <- read.csv("DROPT_1A_combined.csv")
+
+# Make sure DROPT_1A_combined_obj has:
+# objective_rank, drag_count_ind, order, distance.r
+
+DROPT_1A_combined_obj <- DROPT_1A_combined %>%
+  mutate(
+    objective_rank = case_when(
+      condition == "Corner" ~ obj_rank_corner,
+      condition == "Color"  ~ obj_rank_color
+    ),
+    objective_rank_c = case_when(
+      condition == "Corner" ~ obj_rank_corner.c,
+      condition == "Color"  ~ obj_rank_color.c
+    ),
+    drag_count_ind = if_else(drag_count > 0, 1, 0)
+  )
+
+# -----------------------------
+# 1. Combine simulation summaries
+# -----------------------------
+
+all_algorithm_summary <- bind_rows(
+  selection_summary,
+  bubble_summary,
+  random_selection_summary,
+  insertion_summary
+) %>%
+  mutate(
+    algorithm = case_when(
+      algorithm %in% c("selection_sort", "modified_selection_sort") ~ "Selection Sort",
+      algorithm == "bubble_sort" ~ "Bubble Sort",
+      algorithm == "random_selection_sort" ~ "Randomized Selection Sort",
+      algorithm == "insertion_sort" ~ "Insertion Sort",
+      TRUE ~ algorithm
+    ),
+    algorithm = factor(
+      algorithm,
+      levels = c(
+        "Selection Sort",
+        "Bubble Sort",
+        "Randomized Selection Sort",
+        "Insertion Sort"
+      )
+    ),
+    item_moved = factor(
+      item_moved,
+      levels = c(6, 5, 4, 3, 2, 1)
+    )
+  )
+
+
+# -----------------------------
+# 2. Simulation DV summaries
+# -----------------------------
+
+dv_labels <- c(
+  "drag_count_ind" = "Drag Count",
+  "drag_order" = "Drag Order",
+  "drag_distance_reversed" = "Drag Distance"
+)
+
+simulation_dv_summary <- all_algorithm_summary %>%
+  mutate(
+    drag_distance_reversed = -1 * drag_distance
+  ) %>%
+  select(
+    algorithm,
+    item_moved,
+    drag_count_ind,
+    drag_order,
+    drag_distance_reversed
+  ) %>%
+  pivot_longer(
+    cols = c(drag_count_ind, drag_order, drag_distance_reversed),
+    names_to = "dv",
+    values_to = "value"
+  ) %>%
+  mutate(
+    dv = dv_labels[dv],
+    dv = factor(
+      dv,
+      levels = c("Drag Count", "Drag Order", "Drag Distance")
+    )
+  ) %>%
+  group_by(algorithm, dv, item_moved) %>%
+  summarise(
+    mean = mean(value, na.rm = TRUE),
+    se = sd(value, na.rm = TRUE) / sqrt(sum(!is.na(value))),
+    n = sum(!is.na(value)),
+    .groups = "drop"
+  )
+
+
+# -----------------------------
+# 3. Study 1A empirical summary
+# -----------------------------
+
+empirical_1A_dv_summary <- DROPT_1A_combined_obj %>%
+  mutate(
+    algorithm = "Study 1A",
+    item_moved = factor(
+      7-objective_rank,
+      levels = c(6, 5, 4, 3, 2, 1)
+    ),
+    
+    # If distance.r is already reversed/upward-positive, keep this:
+    drag_distance_reversed = distance.r
+    
+    # If distance.r is absolute distance and you instead want reversed raw distance,
+    # use this instead:
+    # drag_distance_reversed = -1 * distance
+  ) %>%
+  select(
+    algorithm,
+    item_moved,
+    drag_count_ind,
+    order,
+    drag_distance_reversed
+  ) %>%
+  rename(
+    drag_order = order
+  ) %>%
+  pivot_longer(
+    cols = c(drag_count_ind, drag_order, drag_distance_reversed),
+    names_to = "dv",
+    values_to = "value"
+  ) %>%
+  mutate(
+    dv = dv_labels[dv],
+    dv = factor(
+      dv,
+      levels = c("Drag Count", "Drag Order", "Drag Distance")
+    )
+  ) %>%
+  group_by(algorithm, dv, item_moved) %>%
+  summarise(
+    mean = mean(value, na.rm = TRUE),
+    se = sd(value, na.rm = TRUE) / sqrt(sum(!is.na(value))),
+    n = sum(!is.na(value)),
+    .groups = "drop"
+  )
+
+
+# -----------------------------
+# 4. Combine Study 1A + simulations
+# -----------------------------
+
+dv_summary_with_1A <- bind_rows(
+  empirical_1A_dv_summary,
+  simulation_dv_summary
+) %>%
+  mutate(
+    algorithm = factor(
+      algorithm,
+      levels = c(
+        "Study 1A",
+        "Selection Sort",
+        "Bubble Sort",
+        "Randomized Selection Sort",
+        "Insertion Sort"
+      )
+    ),
+    source_type = if_else(
+      algorithm == "Study 1A",
+      "Empirical",
+      "Simulation"
+    )
+  )
+
+
+# -----------------------------
+# 5. Plot: Study 1A left-most, colored differently
+# -----------------------------
+
+library(dplyr)
+library(ggplot2)
+
+# Force sensible y-axis ranges by DV
+dv_axis_limits <- tibble::tibble(
+  dv = c("Drag Count", "Drag Order", "Drag Distance"),
+  ymin = c(0, 0, -2.2),
+  ymax = c(1, 5, 2.6)
+) %>%
+  tidyr::pivot_longer(
+    cols = c(ymin, ymax),
+    values_to = "mean"
+  )
+
+dv_summary_with_1A <- dv_summary_with_1A %>%
+  mutate(
+    item_moved = factor(item_moved, levels = c(6, 5, 4, 3, 2, 1))
+  )
+
+DV_Facet_Bar_Plot_with_1A <- ggplot(
+  dv_summary_with_1A,
+  aes(
+    x = item_moved,
+    y = mean,
+    fill = source_type
+  )
+) +
+  geom_blank(
+    data = dv_axis_limits,
+    aes(x = factor(6, levels = c(6, 5, 4, 3, 2, 1)), y = mean),
+    inherit.aes = FALSE
+  ) +
+  geom_col(
+    width = 0.72,
+    color = "black",
+    linewidth = 0.35,
+    position = position_dodge(width = 0.75)
+  ) +
+  geom_errorbar(
+    aes(
+      ymin = mean - se,
+      ymax = mean + se
+    ),
+    width = 0.18,
+    linewidth = 0.4,
+    position = position_dodge(width = 0.75)
+  ) +
+  facet_grid(
+    dv ~ algorithm,
+    scales = "free_y",
+    switch = "y"
+  ) +
+  scale_fill_manual(
+    values = c(
+      "Empirical" = "#4C78A8",
+      "Simulation" = "grey45"
+    )
+  ) +
+  labs(
+    x = "Objective rank",
+    y = "Mean",
+    fill = NULL
+  ) +
+  theme_classic(base_size = 14) +
+  theme(
+    strip.background = element_blank(),
+    strip.placement = "outside",
+    strip.text.x = element_text(face = "bold", size = 12),
+    strip.text.y.left = element_text(
+      face = "bold",
+      size = 12,
+      angle = 0,
+      hjust = 1
+    ),
+    axis.title = element_text(face = "bold", size = 13),
+    axis.text = element_text(size = 11),
+    axis.line = element_line(linewidth = 0.5),
+    axis.ticks = element_line(linewidth = 0.5),
+    legend.position = "top",
+    legend.text = element_text(size = 12),
+    legend.key.size = unit(0.55, "cm"),
+    panel.spacing.x = unit(0.9, "lines"),
+    panel.spacing.y = unit(0.8, "lines"),
+    strip.switch.pad.grid = unit(0.25, "cm"),
+    plot.margin = margin(10, 10, 10, 10)
+  )
+
+
+DV_Facet_Bar_Plot_with_1A
+
+# -----------------------------
+# 6. Save plot
+# -----------------------------
+
+ggsave(
+  filename = "study1A_and_sorting_algorithm_dv_facet_bar_plot.png",
+  plot = DV_Facet_Bar_Plot_with_1A,
+  width = 17,
+  height = 8,
+  dpi = 300
+)
+```
+
+
+### Correlations between drag and drop measures
+
+```{r}
+library(dplyr)
+library(lme4)
+
+run_residual_correlations <- function(data,
+                                      dataset_name,
+                                      id_var = "sim_id",
+                                      position_var = "initial_position",
+                                      distance_var = "drag_distance",
+                                      order_var = "drag_order",
+                                      count_var = "drag_count_ind",
+                                      reverse_distance = TRUE,
+                                      include_random_intercept = TRUE) {
+  
+  df <- data %>%
+    mutate(
+      distance_for_model = .data[[distance_var]],
+      order_for_model = .data[[order_var]],
+      count_for_model = .data[[count_var]]
+    )
+  
+  if (reverse_distance) {
+    df <- df %>%
+      mutate(distance_for_model = -1 * distance_for_model)
+  }
+  
+  # Model formulas
+  if (include_random_intercept) {
+    
+    distance_formula <- as.formula(
+      paste0("distance_for_model ~ as.factor(", position_var, ") + (1 | ", id_var, ")")
+    )
+    
+    order_formula <- as.formula(
+      paste0("order_for_model ~ as.factor(", position_var, ") + (1 | ", id_var, ")")
+    )
+    
+    count_formula <- as.formula(
+      paste0("count_for_model ~ as.factor(", position_var, ") + (1 | ", id_var, ")")
+    )
+    
+    distance_model <- lmer(distance_formula, data = df)
+    order_model <- lmer(order_formula, data = df)
+    drag_model <- lmer(count_formula, data = df)
+    
+  } else {
+    
+    distance_formula <- as.formula(
+      paste0("distance_for_model ~ as.factor(", position_var, ")")
+    )
+    
+    order_formula <- as.formula(
+      paste0("order_for_model ~ as.factor(", position_var, ")")
+    )
+    
+    count_formula <- as.formula(
+      paste0("count_for_model ~ as.factor(", position_var, ")")
+    )
+    
+    distance_model <- lm(distance_formula, data = df)
+    order_model <- lm(order_formula, data = df)
+    drag_model <- lm(count_formula, data = df)
+  }
+  
+  df$distance_resid <- resid(distance_model)
+  df$order_resid <- resid(order_model)
+  df$drag_count_resid <- resid(drag_model)
+  
+  # Correlations within each simulated run
+  cor_by_sim <- df %>%
+    select(
+      all_of(id_var),
+      distance_resid,
+      order_resid,
+      drag_count_resid
+    ) %>%
+    group_by(.data[[id_var]]) %>%
+    summarise(
+      cor_distance_order = cor(distance_resid, order_resid, use = "complete.obs"),
+      cor_distance_drag  = cor(distance_resid, drag_count_resid, use = "complete.obs"),
+      cor_order_drag     = cor(order_resid, drag_count_resid, use = "complete.obs"),
+      .groups = "drop"
+    )
+  
+  # Summary across simulated runs
+  cor_summary <- cor_by_sim %>%
+    summarise(
+      Mean_cor_distance_order = mean(cor_distance_order, na.rm = TRUE),
+      SD_cor_distance_order   = sd(cor_distance_order, na.rm = TRUE),
+      Mean_cor_distance_drag  = mean(cor_distance_drag, na.rm = TRUE),
+      SD_cor_distance_drag    = sd(cor_distance_drag, na.rm = TRUE),
+      Mean_cor_order_drag     = mean(cor_order_drag, na.rm = TRUE),
+      SD_cor_order_drag       = sd(cor_order_drag, na.rm = TRUE)
+    ) %>%
+    mutate(
+      dataset = dataset_name,
+      model_type = if_else(
+        include_random_intercept,
+        "With random intercept",
+        "Without random intercept"
+      ),
+      across(where(is.numeric), ~ round(.x, 2))
+    ) %>%
+    select(dataset, model_type, everything())
+  
+  list(
+    data_with_residuals = df,
+    cor_by_sim = cor_by_sim,
+    cor_summary = cor_summary,
+    models = list(
+      distance_model = distance_model,
+      order_model = order_model,
+      drag_model = drag_model
+    )
+  )
+}
+```
+
+```{r}
+# With random intercepts
+selection_cor_ri <- run_residual_correlations(
+  selection_summary,
+  dataset_name = "Selection Sort",
+  include_random_intercept = TRUE
+)
+
+bubble_cor_ri <- run_residual_correlations(
+  bubble_summary,
+  dataset_name = "Bubble Sort",
+  include_random_intercept = TRUE
+)
+
+random_selection_cor_ri <- run_residual_correlations(
+  random_selection_summary,
+  dataset_name = "Randomized Selection Sort",
+  include_random_intercept = TRUE
+)
+
+insertion_cor_ri <- run_residual_correlations(
+  insertion_summary,
+  dataset_name = "Direct Insertion Sort",
+  include_random_intercept = TRUE
+)
+
+
+# Without random intercepts
+selection_cor_lm <- run_residual_correlations(
+  selection_summary,
+  dataset_name = "Selection Sort",
+  include_random_intercept = FALSE
+)
+
+bubble_cor_lm <- run_residual_correlations(
+  bubble_summary,
+  dataset_name = "Bubble Sort",
+  include_random_intercept = FALSE
+)
+
+random_selection_cor_lm <- run_residual_correlations(
+  random_selection_summary,
+  dataset_name = "Randomized Selection Sort",
+  include_random_intercept = FALSE
+)
+
+insertion_cor_lm <- run_residual_correlations(
+  insertion_summary,
+  dataset_name = "Direct Insertion Sort",
+  include_random_intercept = FALSE
+)
+
+all_algorithm_correlations_both <- bind_rows(
+  selection_cor_ri$cor_summary,
+  bubble_cor_ri$cor_summary,
+  random_selection_cor_ri$cor_summary,
+  insertion_cor_ri$cor_summary
+  # selection_cor_lm$cor_summary,
+  # bubble_cor_lm$cor_summary,
+  # random_selection_cor_lm$cor_summary,
+  # insertion_cor_lm$cor_summary
+)
+
+all_algorithm_correlations_both
+```
+
+```{r}
+
+# Study 1A residual correlations
+study1a_df <- DROPT_1A_combined %>%
+  mutate(
+    distance_for_model = -1 * distance,
+    order_for_model = order,
+    count_for_model = drag_count_binary
+  )
+
+# Residualize each measure by initial position
+study1a_distance_model <- lmer(
+  distance_for_model ~ as.factor(initial_position) + (1 | condition) + (1|ResponseId),
+  data = study1a_df
+) # results are robust to specifying + (1 | condition:ResponseId)
+
+study1a_order_model <- lmer(
+  order_for_model ~ as.factor(initial_position) + (1 | condition) + (1|ResponseId),
+  data = study1a_df
+)
+
+study1a_count_model <- lmer(
+  count_for_model ~ as.factor(initial_position) + (1 | condition) + (1|ResponseId),
+  data = study1a_df
+)
+
+study1a_df <- study1a_df %>%
+  mutate(
+    distance_resid = resid(study1a_distance_model),
+    order_resid = resid(study1a_order_model),
+    drag_count_resid = resid(study1a_count_model)
+  )
+
+# Correlations within each participant x condition/task
+study1a_cor_by_part_condition <- study1a_df %>%
+  group_by(condition, ResponseId) %>%
+  summarise(
+    cor_distance_order = cor(distance_resid, order_resid, use = "complete.obs"),
+    cor_distance_drag  = cor(distance_resid, drag_count_resid, use = "complete.obs"),
+    cor_order_drag     = cor(order_resid, drag_count_resid, use = "complete.obs"),
+    .groups = "drop"
+  )
+
+# Summary across participant x condition/task cells
+study1a_cor_summary <- study1a_cor_by_part_condition %>%
+  summarise(
+    Mean_cor_distance_order = mean(cor_distance_order, na.rm = TRUE),
+    SD_cor_distance_order   = sd(cor_distance_order, na.rm = TRUE),
+    Mean_cor_distance_drag  = mean(cor_distance_drag, na.rm = TRUE),
+    SD_cor_distance_drag    = sd(cor_distance_drag, na.rm = TRUE),
+    Mean_cor_order_drag     = mean(cor_order_drag, na.rm = TRUE),
+    SD_cor_order_drag       = sd(cor_order_drag, na.rm = TRUE)
+  ) %>%
+  mutate(
+    dataset = "Study 1A",
+    model_type = "With random intercept",
+    across(where(is.numeric), ~ round(.x, 2))
+  ) %>%
+  select(dataset, model_type, everything())
+
+study1a_cor_summary
+```
+
+
+### Focused Analysis on When the Highest-Ranking Item is Randomized to the Last
+
+```{r}
+library(dplyr)
+library(tidyr)
+library(ggplot2)
+
+# -----------------------------
+# 0. User settings
+# -----------------------------
+
+# Replace these if your Study 1A data uses different names
+empirical_id_var <- "ResponseId"          # e.g., "ResponseId", "PROLIFIC_PID", "participant_id"
+empirical_initial_pos_var <- "initial_position"  # position of each item before dragging
+
+# If distance.r is already reversed/upward-positive, keep TRUE.
+# If you want to use -1 * distance instead, set FALSE.
+use_distance_r <- TRUE
+
+
+# -----------------------------
+# 1. DV labels
+# -----------------------------
+
+dv_labels <- c(
+  "drag_count_ind" = "Drag Count",
+  "drag_order" = "Drag Order",
+  "drag_distance_reversed" = "Drag Distance"
+)
+
+
+# -----------------------------
+# 2. Filter simulations:
+#    only trials where item 6 started in position 6
+# -----------------------------
+
+selection_filtered_ids <- selection_summary %>%
+  filter(
+    item_moved == 6,
+    initial_position == 6
+  ) %>%
+  distinct(sim_id)
+
+insertion_filtered_ids <- insertion_summary %>%
+  filter(
+    item_moved == 6,
+    initial_position == 6
+  ) %>%
+  distinct(sim_id)
+
+
+# -----------------------------
+# 3. Simulation summaries:
+#    Selection + Direct Insertion only
+# -----------------------------
+
+simulation_focused_summary <- bind_rows(
+  selection_summary %>%
+    semi_join(selection_filtered_ids, by = "sim_id"),
+  
+  insertion_summary %>%
+    semi_join(insertion_filtered_ids, by = "sim_id")
+) %>%
+  mutate(
+    algorithm = case_when(
+      algorithm %in% c("selection_sort", "modified_selection_sort") ~ "Selection Sort",
+      algorithm == "insertion_sort" ~ "Direct Insertion Sort",
+      TRUE ~ algorithm
+    ),
+    algorithm = factor(
+      algorithm,
+      levels = c("Selection Sort", "Direct Insertion Sort")
+    ),
+    item_moved = factor(
+      item_moved,
+      levels = c(6, 5, 4, 3, 2, 1)
+    ),
+    drag_distance_reversed = -1 * drag_distance
+  ) %>%
+  select(
+    algorithm,
+    item_moved,
+    drag_count_ind,
+    drag_order,
+    drag_distance_reversed
+  ) %>%
+  pivot_longer(
+    cols = c(drag_count_ind, drag_order, drag_distance_reversed),
+    names_to = "dv",
+    values_to = "value"
+  ) %>%
+  mutate(
+    dv = dv_labels[dv],
+    dv = factor(
+      dv,
+      levels = c("Drag Count", "Drag Order", "Drag Distance")
+    )
+  ) %>%
+  group_by(algorithm, dv, item_moved) %>%
+  summarise(
+    mean = mean(value, na.rm = TRUE),
+    se = sd(value, na.rm = TRUE) / sqrt(sum(!is.na(value))),
+    n = sum(!is.na(value)),
+    .groups = "drop"
+  )
+
+
+# -----------------------------
+# 4. Filter Study 1A:
+#    only participants/trials where objective rank 6 started in position 6
+# -----------------------------
+
+empirical_1A_filtered_ids <- DROPT_1A_combined_obj %>%
+  filter(
+    objective_rank == 6,
+    .data[[empirical_initial_pos_var]] == 6
+  ) %>%
+  distinct(.data[[empirical_id_var]]) %>%
+  rename(empirical_id = .data[[empirical_id_var]])
+
+empirical_1A_filtered_ids
+
+empirical_1A_focused_summary <- DROPT_1A_combined_obj %>%
+  semi_join(
+    empirical_1A_filtered_ids,
+    by = setNames("empirical_id", empirical_id_var)
+  ) %>%
+  mutate(
+    algorithm = "Study 1A",
+    item_moved = factor(
+      7-objective_rank,
+      levels = c(6, 5, 4, 3, 2, 1)
+    ),
+    drag_distance_reversed = if (use_distance_r) distance.r else -1 * distance
+  ) %>%
+  select(
+    algorithm,
+    item_moved,
+    drag_count_ind,
+    order,
+    drag_distance_reversed
+  ) %>%
+  rename(
+    drag_order = order
+  ) %>%
+  pivot_longer(
+    cols = c(drag_count_ind, drag_order, drag_distance_reversed),
+    names_to = "dv",
+    values_to = "value"
+  ) %>%
+  mutate(
+    dv = dv_labels[dv],
+    dv = factor(
+      dv,
+      levels = c("Drag Count", "Drag Order", "Drag Distance")
+    )
+  ) %>%
+  group_by(algorithm, dv, item_moved) %>%
+  summarise(
+    mean = mean(value, na.rm = TRUE),
+    se = sd(value, na.rm = TRUE) / sqrt(sum(!is.na(value))),
+    n = sum(!is.na(value)),
+    .groups = "drop"
+  )
+
+
+# -----------------------------
+# 5. Combine Study 1A + focused simulations
+# -----------------------------
+
+focused_dv_summary <- bind_rows(
+  empirical_1A_focused_summary,
+  simulation_focused_summary
+) %>%
+  mutate(
+    algorithm = factor(
+      algorithm,
+      levels = c(
+        "Study 1A",
+        "Selection Sort",
+        "Direct Insertion Sort"
+      )
+    ),
+    source_type = if_else(
+      algorithm == "Study 1A",
+      "Empirical",
+      "Simulation"
+    )
+  )
+focused_dv_summary %>% 
+  filter(dv=="Drag Order")
+
+```
+

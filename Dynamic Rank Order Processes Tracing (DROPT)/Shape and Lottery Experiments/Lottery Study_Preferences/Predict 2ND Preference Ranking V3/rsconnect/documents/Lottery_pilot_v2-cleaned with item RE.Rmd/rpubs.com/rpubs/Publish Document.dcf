@@ -1,0 +1,10 @@
+name: Publish Document
+title:
+username:
+account: rpubs
+server: rpubs.com
+hostUrl: rpubs.com
+appId: https://api.rpubs.com/api/v1/document/1338910/9fff75df06044daea47ea50c89038006
+bundleId: https://api.rpubs.com/api/v1/document/1338910/9fff75df06044daea47ea50c89038006
+url: http://rpubs.com/CDS_Lab_Manager/1338910
+version: 1

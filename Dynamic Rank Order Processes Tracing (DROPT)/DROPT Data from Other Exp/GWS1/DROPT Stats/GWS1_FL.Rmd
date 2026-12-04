@@ -1,0 +1,1508 @@
+---
+title: "Drag and Drop - GWS1"
+date: "`r format(Sys.time(), '%d %B, %Y')`"
+output: 
+  html_document:
+    df_print: paged 
+    toc: true
+    toc_depth: 4
+    toc_float: 
+      collapsed: true
+    code_folding: hide
+  html_notebook: 
+    toc: yes
+    toc_depth: '4'
+---
+
+```{r setup, include = F}
+rm(list =ls())
+knitr::opts_chunk$set(echo = TRUE)
+
+library(dplyr)
+library(tidyverse)
+library(ggplot2)
+library(knitr)
+library(ggsignif)
+library(kableExtra)
+library(lme4)
+library(lmtest)
+library(gridExtra)
+library(emmeans)
+library(grid)
+library(ggrepel)
+library(estimatr)
+library(ggpubr)
+library(sjPlot)
+library(ordinal)
+library(GGally)
+library(scales)
+
+select <- dplyr::select
+
+options(scipen=999)
+```
+
+# Prepare Data
+## df
+Creates the shortest/widest-format data frame "df" which has one row per participant. 
+```{r}
+df.cleaned<- read.csv("Cleaned_df.csv") 
+df <- read.csv("GWS1_FL.csv") 
+
+df <- df[c(62:466),-c(3:5, 8, 10:17, grep("(_First\\.Click$|_Last\\.Click$|_Click\\.Count$)", names(df)))] %>%
+  rename(t_total = Duration..in.seconds.,
+         t_intro = t_intro._Page.Submit,
+         t_intro_rank = t_intro_rank_Page.Submit,
+         t_rank = t_rank._Page.Submit, 
+         t_intro_foodmiles = t_food_miles_intro._Page.Submit,
+         t_foodmiles = t_food_miles_Page.Submit,
+         t_attn1 = t_attn1._Page.Submit,
+         t_attn2 = t_attn2_Page.Submit,
+         t_intro_open = t_open_text_intro._Page.Submit,
+         t_open = t_open_text_Page.Submit, 
+         t_dose = t_dose_Page.Submit,
+         t_SASSY = t_SASSY_Page.Submit,
+         t_age = t_age_Page.Submit,
+         t_gender = t_gender_Page.Submit,
+         t_edu = t_edu_Page.Submit,
+         t_income = t_income_Page.Submit,
+         t_effort = t_effort_Page.Submit,
+         t_other_demographics = t_demo_mix_Page.Submit,
+         t_confuse = t_confuse_Page.Submit,
+         t_confuse_open = t_confuse_open_Page.Submit,
+         t_tedious = t_tedious_Page.Submit,
+         t_tedious_open = t_tedious_open_Page.Submit,
+         t_external = t_external_Page.Submit,
+         t_external_open = t_external_open_Page.Submit,
+         t_purpose = t_purpose_open_Page.Submit,
+         SR_C_Apples = rank_control_46,
+         SR_C_Bananas = rank_control_47,
+         SR_C_SoyMilk = rank_control_48,
+         SR_C_Wine = rank_control_49,
+         SR_C_Milk = rank_control_50,
+         SR_C_Eggs = rank_control_51,
+         SR_C_Coffee = rank_control_52,
+         SR_C_Beef = rank_control_53,
+         SR_T_Apples = rank_treatment_46,
+         SR_T_Bananas = rank_treatment_47,
+         SR_T_SoyMilk = rank_treatment_48,
+         SR_T_Wine = rank_treatment_49,
+         SR_T_Milk = rank_treatment_50,
+         SR_T_Eggs = rank_treatment_51,
+         SR_T_Coffee = rank_treatment_52,
+         SR_T_Beef = rank_treatment_53,
+         FM_C_Apples = food_miles_control_1,
+         FM_C_Bananas = food_miles_control_4,
+         FM_C_SoyMilk = food_miles_control_5,
+         FM_C_Wine = food_miles_control_6,
+         FM_C_Milk = food_miles_control_2,
+         FM_C_Eggs = food_miles_control_7,
+         FM_C_Coffee = food_miles_control_3,
+         FM_C_Beef = food_miles_control_8,
+         FM_T_Apples = food_miles_treatment_1,
+         FM_T_Bananas = food_miles_treatment_4,
+         FM_T_SoyMilk = food_miles_treatment_5,
+         FM_T_Wine = food_miles_treatment_6,
+         FM_T_Milk = food_miles_treatment_2,
+         FM_T_Eggs = food_miles_treatment_7,
+         FM_T_Coffee = food_miles_treatment_3,
+         FM_T_Beef = food_miles_treatment_8)
+
+Prolific <- read.csv("Prolific_FL.csv") 
+Prolific <- Prolific[, c(2:3)] %>%
+  rename(PROLIFIC_PID = Participant.id, PROLIFIC_STATUS = Status)
+df <- df %>% left_join(Prolific, by = "PROLIFIC_PID")
+df <- df %>% filter(PROLIFIC_STATUS == "APPROVED") %>%
+  select(!PROLIFIC_STATUS)%>%
+  filter(ResponseId%in%df.cleaned$ResponseId)
+
+df <- df %>% mutate(political = case_when(
+  political == "1 (Extremely Liberal)" ~ "1",
+  political == "7 (Extremely Conservative)" ~ "7",
+  TRUE ~ political))
+
+df <- df %>% mutate(effort = case_when(
+  effort == "1 (Much Less Effort Than Average)" ~ "1",
+  effort == "7 (Much More Effort Than Average)" ~ "7",
+  TRUE ~ effort))
+
+df <- df %>% mutate(attn1 = case_when(
+  attn1 == "False" ~ "1",
+  attn1 != "False" ~ "0",
+  TRUE ~ attn1))
+
+df <- df %>% mutate(attn2 = case_when(
+  attn2 == "Sales tax affects local economies" ~ "1",
+  attn2 != "Sales tax affects local economies" ~ "0",
+  TRUE ~ attn2))
+
+df <- df %>% mutate(intensity = case_when(
+  (condition == "treatment" & dose == "Definitely B") | (condition == "control" & dose == "Definitely A") ~ "strong",
+  (condition == "treatment" & dose == "Probably B") | (condition == "control" & dose == "Probably A") ~ "mild",
+  (condition == "treatment" & dose == "Definitely A") | (condition == "control" & dose == "Definitely B") |
+  (condition == "treatment" & dose == "Probably A") | (condition == "control" & dose == "Probably B") |
+  (condition == "treatment" & dose == "I am not sure") | (condition == "control" & dose == "I am not sure") ~ "failed"))
+
+df <- df %>% 
+  mutate((across(starts_with("mc_"), ~ case_when(
+  . == "I did not consider this at all." ~ "1",
+  . == "I considered this a little bit." ~ "2",
+  . == "I considered this a moderate amount." ~ "3",
+  . == "I considered this a lot." ~ "4",
+  . == "I only considered this." ~ "5",
+  TRUE ~ .))))
+
+df <- df %>% mutate(across(c(starts_with("t_"), starts_with("SR_"), starts_with("FM_"), starts_with("mc_"), political, SES, attn1, attn2, effort), ~ as.numeric(.)))
+
+df <- df %>% mutate(AttentionChecks = attn1 + attn2)
+
+df$condition <- factor(df$condition, levels = c("control", "treatment"))
+
+df$intensity <- factor(df$intensity, levels = c("strong", "mild", "failed"))
+
+df <- df %>%
+  mutate(across(starts_with("SR_"), ~ case_when(
+    . == 1 ~ 8,
+    . == 2 ~ 7,
+    . == 3 ~ 6,
+    . == 4 ~ 5,
+    . == 5 ~ 4,
+    . == 6 ~ 3,
+    . == 7 ~ 2,
+    . == 8 ~ 1,
+    TRUE ~ .)))
+
+### SASSY ###
+
+# df_SASSY_out <- df[,c(5, 77:80)] %>%
+#   rename(casenumber = ResponseId,
+#          important = SASSY1,
+#          worry = SASSY2,
+#          personal = SASSY3,
+#          future = SASSY4)
+
+# write_csv(df_SASSY_out, "df_SASSY_out.csv")
+
+# Upload to https://climatecommunication.yale.edu/visualizations-data/sassy/ and retrieve output file.
+
+df_SASSY_in <- read.csv("df_SASSY_out Segmentation.csv") 
+
+df_SASSY_in <- df_SASSY_in[c(1:400), c(1, 6)] %>%
+  rename(ResponseId = casenumber, SASSY_Segment = SASSY.Segment) %>%
+  mutate(SASSY_Numeric = case_when(
+    SASSY_Segment == "Alarmed" ~ 6,
+    SASSY_Segment == "Concerned" ~ 5,
+    SASSY_Segment == "Cautious" ~ 4,
+    SASSY_Segment == "Disengaged" ~ 3,
+    SASSY_Segment == "Doubtful" ~ 2,
+    SASSY_Segment == "Dismissive" ~ 1,
+    TRUE ~ NA_real_))
+  
+# Merge SASSY segmentation back with the primary df
+
+df <- df %>% left_join(df_SASSY_in, by = "ResponseId")
+
+head(df)
+```
+
+### Intensity (Dose)
+Omit participants who did not receive a strong (or mild) "dose" of the manipulation (that is, participants who failed to recall what was asked of them in the ranking task). On average across four paradigms in Many Panels Study 5, we saw approximately 75% mild or strong dose received, compared to approximately **`r round(100 * (sum(df$intensity == "mild" | df$intensity == "strong") / sum(df$intensity == "failed" | df$intensity == "mild" | df$intensity == "strong")), 2)` percent** in this sample.
+```{r}
+summary_table <- table(df$condition, df$intensity)
+summary_table
+```
+
+### Filter df
+Filter in/out participants who a) failed to "receive" the manipulation, b) failed one or both attention check items, c) are identified by Qualtrics as likely bots.
+```{r}
+# df <- df %>% filter(intensity != "failed")
+# df <- df %>% filter(AttentionChecks == 2)
+# df <- df %>% filter(Q_RecaptchaScore >= 0.5)
+# df <- df %>% filter(Q_RelevantIDFraudScore < 30)
+
+table(df$Q_RelevantIDFraudScore)
+```
+
+## df_long
+Creates a long-form data frame "df_long" which has eight rows per participant (one row per participant per item ranked).
+```{r}
+df_long_SR <- df %>%
+  pivot_longer(cols = starts_with("SR_"),
+               names_to = "Item",
+               names_pattern = "SR_[CT]_(.+)",
+               values_to = "SubjRank") %>%
+  filter(!is.na(SubjRank))
+
+df_long_FM <- df %>%
+  pivot_longer(cols = starts_with("FM_"),
+               names_to = "Item",
+               names_pattern = "FM_[CT]_(.+)",
+               values_to = "FoodMiles") %>%
+  filter(!is.na(FoodMiles)) %>%
+  select(ResponseId, Item, FoodMiles)
+
+df_long <- df_long_SR %>% left_join(df_long_FM, by = c("ResponseId", "Item"))
+
+df_long <- df_long %>%
+  mutate(ObjRank = case_when(
+    Item == "Beef" ~ 8,
+    Item == "Coffee" ~ 7,
+    Item == "Eggs" ~ 6,
+    Item == "Milk" ~ 5,
+    Item == "Wine" ~ 4,
+    Item == "SoyMilk" ~ 3,
+    Item == "Bananas" ~ 2,
+    Item == "Apples" ~ 1))
+
+df_long <- df_long %>%
+  group_by(Item) %>%
+  mutate(FoodMilesZ = as.numeric(scale(FoodMiles))) %>%
+  ungroup()
+
+df_long <- df_long %>%
+  group_by(ResponseId) %>%
+  mutate(Tau = cor(SubjRank, ObjRank, method = "kendall")) %>%
+  ungroup()
+
+df <- df %>%
+  inner_join(df_long %>% distinct(ResponseId, Tau), by = "ResponseId")
+
+head(df_long)
+```
+
+# Tau
+## Overall
+The overall mean tau, across conditions, is **`r round(mean(df$Tau), 3)`**
+```{r}
+ggplot(df, aes(x = Tau)) +
+  geom_histogram(fill = "darkblue", binwidth = 0.05, aes(y = after_stat(count))) +
+  coord_cartesian(xlim = c(-1.1, 1.1)) +
+  labs(y = "Count", x = "Tau") +
+  theme_minimal()
+```
+
+## By Condition
+The overall mean tau for the **control condition** is **`r round(mean(filter(df, condition == "control")$Tau), 3)`**<br />
+The overall mean tau for the **treatment condition** is **`r round(mean(filter(df, condition == "treatment")$Tau), 3)`**
+```{r}
+ggplot(df, aes(x = Tau)) +
+  geom_histogram(fill = "darkblue", binwidth = 0.05, aes(y = after_stat(count))) +
+  labs(title = "Tau Distribution (by Condition)", y = "Count", x = "Tau") +
+  facet_wrap(~ condition, scales = "free_x", ncol = 3) +
+  coord_cartesian(xlim = c(-1.1, 1.1)) +
+  theme_minimal()
+  
+ggplot(df, aes(x = condition, y = Tau, fill = factor(condition))) + 
+  geom_violin(alpha = 0.5, trim = FALSE) +
+  scale_x_discrete(limits = c("control", "treatment")) +
+  stat_compare_means(comparisons = list(c("control", "treatment")), method = "t.test", label = "p.signif", color = "darkblue") +
+  scale_fill_manual(values = c("control" = "lightblue", "treatment" = "darkblue")) +
+  labs(title = "Tau (by Condition)", x = "Condition", y = "Tau") +
+  theme_minimal() +
+  geom_jitter(width = 0.1, alpha = 0.5, color = "black") +
+  theme(legend.position = "none")
+
+t.test(Tau ~ condition, data = df)
+```
+
+## Tau Model
+```{r}
+TM1 <- lm(Tau ~ condition, data = df)
+tab_model(TM1, show.ci = F, show.stat = T, show.se = T, show.re.var = T, show.icc = F)
+
+c <- lm(Tau ~ condition + SASSY_Numeric, data = df)
+d <- lm(Tau ~ condition + as.numeric(intensity), data = df)
+e <- lm(Tau ~ condition + AttentionChecks, data = df)
+f <- lm(Tau ~ condition + political, data = df)
+
+FULL <- lm(Tau ~ condition + SASSY_Numeric + as.numeric(intensity) + AttentionChecks + political, data = df)
+
+tab_model(FULL, show.ci = F, show.stat = T, show.se = T, show.re.var = T, show.icc = F)
+```
+
+# Subjective Rank
+## Control Condition
+```{r}
+ggplot(filter(df_long, condition == "control"), aes(x = factor(Item, levels = c("Apples", "Bananas", "SoyMilk", "Wine", "Milk", "Eggs", "Coffee", "Beef")), y = SubjRank)) +
+  stat_summary(fun = mean, geom = "point", size = 3, color = "black") +
+  stat_summary(fun.data = mean_se, geom = "errorbar", width = 0.2, color = "black") +
+  labs(title = "Mean Subjective Rank (with Standard Error)", 
+       subtitle = "Control (No Greenwashing)", 
+       x = "Item", y = "Mean Subjective Rank") +
+  theme_minimal() +
+  scale_y_continuous(limits = c(1, 8), breaks = 1:8) +
+  theme(axis.text.x = element_text(angle = 45, hjust = 1)) +
+  theme(axis.title = element_text(face = "bold"), 
+        plot.subtitle = element_text(hjust = 0.5), 
+        plot.title = element_text(face = "bold", hjust = 0.5))
+
+ggplot(filter(df_long, condition == "control") %>% mutate(Item = factor(Item, levels = c("Apples", "Bananas", "SoyMilk", "Wine", "Milk", "Eggs", "Coffee", "Beef"))), aes(x = SubjRank)) +
+  geom_histogram(binwidth = .5, fill = "darkblue", aes(y = after_stat(count))) +
+  geom_density(aes(y = after_stat(count)), fill = "blue", alpha = .2) +
+  facet_wrap(~ Item, ncol = 4) +
+  scale_x_continuous(breaks = 1:8, minor_breaks = NULL) +
+  labs(title = "Distribution of Subjective Rank, by Item",
+       subtitle = "Subjective Rank from Least (1) to Greatest (8) CO2e",
+       x = "Subjective Rank", y = "Count") +
+  theme_minimal() +
+  theme(axis.title = element_text(face = "bold"), 
+        plot.subtitle = element_text(hjust = 0.5), 
+        plot.title = element_text(face = "bold", hjust = 0.5))
+```
+
+## Treatment Condition
+```{r}
+ggplot(filter(df_long, condition == "treatment"), aes(x = factor(Item, levels = c("Apples", "Bananas", "SoyMilk", "Wine", "Milk", "Eggs", "Coffee", "Beef")), y = SubjRank)) +
+  stat_summary(fun = mean, geom = "point", size = 3, color = "black") +
+  stat_summary(fun.data = mean_se, geom = "errorbar", width = 0.2, color = "black") +
+  labs(title = "Mean Subjective Rank (with Standard Error)", 
+       subtitle = "Treatment (Greenwashing)", 
+       x = "Item", y = "Mean Subjective Rank") +
+  theme_minimal() +
+  scale_y_continuous(limits = c(1, 8), breaks = 1:8) +
+  theme(axis.text.x = element_text(angle = 45, hjust = 1)) +
+  theme(axis.title = element_text(face = "bold"), 
+        plot.subtitle = element_text(hjust = 0.5), 
+        plot.title = element_text(face = "bold", hjust = 0.5))
+
+ggplot(filter(df_long, condition == "treatment") %>% mutate(Item = factor(Item, levels = c("Apples", "Bananas", "SoyMilk", "Wine", "Milk", "Eggs", "Coffee", "Beef"))), aes(x = SubjRank)) +
+  geom_histogram(binwidth = .5, fill = "darkblue", aes(y = after_stat(count))) +
+  geom_density(aes(y = after_stat(count)), fill = "blue", alpha = .2) +
+  facet_wrap(~ Item, ncol = 4) +
+  scale_x_continuous(breaks = 1:8, minor_breaks = NULL) +
+  labs(title = "Distribution of Subjective Rank, by Item",
+       subtitle = "Subjective Rank from Least (1) to Greatest (8) CO2e",
+       x = "Subjective Rank", y = "Count") +
+  theme_minimal() +
+  theme(axis.title = element_text(face = "bold"), 
+        plot.subtitle = element_text(hjust = 0.5), 
+        plot.title = element_text(face = "bold", hjust = 0.5))
+```
+
+## Side-by-Side
+```{r}
+ggplot(df_long, aes(x = factor(Item, levels = c("Apples", "Bananas", "SoyMilk", "Wine", "Milk", "Eggs", "Coffee", "Beef")), y = SubjRank, fill = condition)) +
+  stat_summary(fun = mean, geom = "point", size = 3, position = position_dodge(width = 0.8), aes(color = condition)) +
+  stat_summary(fun.data = mean_se, geom = "errorbar", width = 0.2, position = position_dodge(width = 0.8), aes(color = condition)) +
+  scale_fill_manual(values = c("control" = "blue", "treatment" = "red"), name = "Condition") +
+  scale_color_manual(values = c("control" = "blue", "treatment" = "red"), name = "Condition") +
+  labs(title = "Mean Subjective Rank (with Standard Error)", subtitle = "by Condition", x = "Item", y = "Mean Subjective Rank") +
+  theme_minimal() +
+  scale_y_continuous(limits = c(1, 8), breaks = 1:8) +
+  theme(axis.text.x = element_text(angle = 45, hjust = 1),
+        axis.title = element_text(face = "bold"), 
+        plot.subtitle = element_text(hjust = 0.5), 
+        plot.title = element_text(face = "bold", hjust = 0.5))
+```
+
+## Side-by-Side: Local Foods Only
+```{r}
+ggplot(filter(df_long, Item %in% c("Milk", "Eggs", "Coffee")), aes(x = factor(Item, levels = c("Milk", "Eggs", "Coffee")), y = SubjRank, fill = condition)) +
+  stat_summary(fun = mean, geom = "point", size = 3, position = position_dodge(width = 0.8), aes(color = condition)) +
+  stat_summary(fun.data = mean_se, geom = "errorbar", width = 0.2, position = position_dodge(width = 0.8), aes(color = condition)) +
+  scale_fill_manual(values = c("control" = "blue", "treatment" = "red"), name = "Condition") +
+  scale_color_manual(values = c("control" = "blue", "treatment" = "red"), name = "Condition") +
+  labs(title = "Mean Subjective Rank (with Standard Error)", subtitle = "Only the Local-Manipulated Items; by Condition", x = "Item", y = "Mean Subjective Rank") +
+  theme_minimal() +
+  scale_y_continuous(limits = c(1, 8), breaks = 1:8) +
+  theme(axis.text.x = element_text(angle = 45, hjust = 1),
+        axis.title = element_text(face = "bold"), 
+        plot.subtitle = element_text(hjust = 0.5), 
+        plot.title = element_text(face = "bold", hjust = 0.5))
+```
+
+# Food Miles
+I am still not loving the food mileage estimates and worry that the task isn't clear enough yet. I would not expect to see so many 10,000+ mile estimates and worry that my anchors (1 to 12,500) bias respondents towards extremely large numbers, as the lower limit is already/obviously known, leaving the upper limit as the sole/most salient figure to attend to. 
+```{r}
+# Filter out participants who provided Food Miles estimates outside the allowed range
+# df_long <- df_long %>%
+#   filter(!ResponseId %in% (df_long %>% filter(FoodMiles < 1 | FoodMiles > 12400) %>%
+#   distinct(ResponseId))$ResponseId)
+```
+
+## Overall
+The overall food miles value, across conditions, is **`r round(mean(df_long$FoodMiles), 2)`**
+```{r}
+ggplot(df_long, aes(x = factor(Item, levels = c("Apples", "Bananas", "SoyMilk", "Wine", "Milk", "Eggs", "Coffee", "Beef")), y = FoodMiles)) +
+  geom_boxplot(fill = "blue", alpha = 0.7) +
+  scale_y_continuous(labels = comma_format(), trans = "log10", breaks = trans_breaks("log10", function(x) 10^x), minor_breaks = NULL) +
+  labs(title = "Distribution of Food Miles by Item", x = "Item", y = "Food Miles (Log Scaled)") +
+  theme_minimal(base_size = 14) +
+  theme(plot.title = element_text(face = "bold", hjust = 0.5),
+        axis.title = element_text(face = "bold"),
+        axis.text = element_text(color = "black"),
+        axis.text.x = element_text(angle = 45, hjust = 1),
+        panel.grid.major = element_line(color = "gray80"),
+        panel.grid.minor = element_blank(),
+        strip.text = element_text(face = "bold"))
+```
+
+## By Condition
+The overall food miles value for the **control condition** is **`r round(mean(filter(df_long, condition == "control")$FoodMiles), 2)`**<br />
+The overall food miles value for the **treatment condition** is **`r round(mean(filter(df_long, condition == "treatment")$FoodMiles), 2)`**
+```{r}
+ggplot(df_long, aes(x = factor(Item, levels = c("Apples", "Bananas", "SoyMilk", "Wine", "Milk", "Eggs", "Coffee", "Beef")), y = FoodMiles, fill = condition)) +
+  geom_boxplot(alpha = 0.7, position = position_dodge(width = 0.8)) +
+  scale_y_continuous(labels = comma_format(), trans = "log10", breaks = trans_breaks("log10", function(x) 10^x), minor_breaks = NULL) +
+  scale_fill_manual(values = c("control" = "blue", "treatment" = "red"), name = "Condition") +
+  labs(title = "Distribution of Food Miles by Item and Condition", x = "Item", y = "Food Miles (Log Scaled)", fill = "Condition") +
+  theme_minimal(base_size = 14) +
+  theme(plot.title = element_text(face = "bold", hjust = 0.5),
+        axis.title = element_text(face = "bold"),
+        axis.text = element_text(color = "black"),
+        axis.text.x = element_text(angle = 45, hjust = 1),
+        panel.grid.major = element_line(color = "gray80"),
+        panel.grid.minor = element_blank(),
+        strip.text = element_text(face = "bold"))
+```
+
+## By Condition: Local Foods Only
+```{r}
+ggplot(filter(df_long, Item %in% c("Milk", "Eggs", "Coffee")), aes(x = factor(Item, levels = c("Milk", "Eggs", "Coffee")), y = FoodMiles, fill = condition)) +
+  geom_boxplot(alpha = 0.7, position = position_dodge(width = 0.8)) +
+  scale_y_continuous(labels = comma_format(), trans = "log10", breaks = trans_breaks("log10", function(x) 10^x), minor_breaks = NULL) +
+  scale_fill_manual(values = c("control" = "blue", "treatment" = "red"), name = "Condition") +
+  labs(title = "Distribution of Food Miles by Item and Condition", x = "Item", y = "Food Miles (Log Scaled)", fill = "Condition") +
+  theme_minimal(base_size = 14) +
+  theme(plot.title = element_text(face = "bold", hjust = 0.5),
+        axis.title = element_text(face = "bold"),
+        axis.text = element_text(color = "black"),
+        axis.text.x = element_text(angle = 45, hjust = 1),
+        panel.grid.major = element_line(color = "gray80"),
+        panel.grid.minor = element_blank(),
+        strip.text = element_text(face = "bold"))
+```
+
+## By Item (Local Foods)
+
+### Wine (Local vs. Unspecified)
+
+```{r}
+length(unique(df.cleaned$ResponseId))
+length(unique(df_long$ResponseId))
+ggplot(df_long %>% filter(Item == "Beef"), aes(x = condition, y = FoodMiles, fill = condition)) + 
+  geom_violin(alpha = 0.5, trim = FALSE) +
+  scale_y_continuous(trans = "log10", labels = scales::comma_format(), breaks = scales::trans_breaks("log10", function(x) 10^x)) + 
+  scale_x_discrete(limits = c("control", "treatment")) +
+  stat_compare_means(comparisons = list(c("control", "treatment")), method = "t.test", label = "p.signif", color = "darkblue") +
+  scale_fill_manual(values = c("control" = "lightblue", "treatment" = "darkblue")) +
+  labs(x = "Condition", y = "Food Miles (Log Scaled)", fill = "Condition") +
+  geom_text(data = df_long %>%
+              filter(Item == "Beef") %>%
+              group_by(condition) %>%
+              summarise(mean_FM = mean(FoodMiles, na.rm = TRUE)),
+            aes(x = condition, y = 1500, label = paste0("Mean = ", round(mean_FM, 2))), 
+            size = 4, color = "darkblue") +
+  theme_minimal() +
+  geom_jitter(width = 0.1, alpha = 0.5, color = "black") +
+  theme(legend.position = "none")
+
+t.test(FoodMiles ~ condition, data = filter(df_long, Item == "Milk"))
+```
+
+
+
+
+
+
+### Wine (Local vs. Unspecified)
+
+```{r}
+ggplot(df_long %>% filter(Item == "Wine"), aes(x = condition, y = FoodMiles, fill = condition)) + 
+  geom_violin(alpha = 0.5, trim = FALSE) +
+  scale_y_continuous(trans = "log10", labels = scales::comma_format(), breaks = scales::trans_breaks("log10", function(x) 10^x)) + 
+  scale_x_discrete(limits = c("control", "treatment")) +
+  stat_compare_means(comparisons = list(c("control", "treatment")), method = "t.test", label = "p.signif", color = "darkblue") +
+  scale_fill_manual(values = c("control" = "lightblue", "treatment" = "darkblue")) +
+  labs(x = "Condition", y = "Food Miles (Log Scaled)", fill = "Condition") +
+  geom_text(data = df_long %>%
+              filter(Item == "Wine") %>%
+              group_by(condition) %>%
+              summarise(mean_FM = mean(FoodMiles, na.rm = TRUE)),
+            aes(x = condition, y = 1500, label = paste0("Mean = ", round(mean_FM, 2))), 
+            size = 4, color = "darkblue") +
+  theme_minimal() +
+  geom_jitter(width = 0.1, alpha = 0.5, color = "black") +
+  theme(legend.position = "none")
+
+t.test(FoodMiles ~ condition, data = filter(df_long, Item == "Milk"))
+```
+
+
+
+
+
+### SoyMilk (Local vs. Unspecified)
+
+```{r}
+ggplot(df_long %>% filter(Item == "SoyMilk"), aes(x = condition, y = FoodMiles, fill = condition)) + 
+  geom_violin(alpha = 0.5, trim = FALSE) +
+  scale_y_continuous(trans = "log10", labels = scales::comma_format(), breaks = scales::trans_breaks("log10", function(x) 10^x)) + 
+  scale_x_discrete(limits = c("control", "treatment")) +
+  stat_compare_means(comparisons = list(c("control", "treatment")), method = "t.test", label = "p.signif", color = "darkblue") +
+  scale_fill_manual(values = c("control" = "lightblue", "treatment" = "darkblue")) +
+  labs(x = "Condition", y = "Food Miles (Log Scaled)", fill = "Condition") +
+  geom_text(data = df_long %>%
+              filter(Item == "SoyMilk") %>%
+              group_by(condition) %>%
+              summarise(mean_FM = mean(FoodMiles, na.rm = TRUE)),
+            aes(x = condition, y = 1500, label = paste0("Mean = ", round(mean_FM, 2))), 
+            size = 4, color = "darkblue") +
+  theme_minimal() +
+  geom_jitter(width = 0.1, alpha = 0.5, color = "black") +
+  theme(legend.position = "none")
+
+t.test(FoodMiles ~ condition, data = filter(df_long, Item == "Milk"))
+```
+
+
+
+
+### Bananas (Local vs. Unspecified)
+
+```{r}
+ggplot(df_long %>% filter(Item == "Bananas"), aes(x = condition, y = FoodMiles, fill = condition)) + 
+  geom_violin(alpha = 0.5, trim = FALSE) +
+  scale_y_continuous(trans = "log10", labels = scales::comma_format(), breaks = scales::trans_breaks("log10", function(x) 10^x)) + 
+  scale_x_discrete(limits = c("control", "treatment")) +
+  stat_compare_means(comparisons = list(c("control", "treatment")), method = "t.test", label = "p.signif", color = "darkblue") +
+  scale_fill_manual(values = c("control" = "lightblue", "treatment" = "darkblue")) +
+  labs(x = "Condition", y = "Food Miles (Log Scaled)", fill = "Condition") +
+  geom_text(data = df_long %>%
+              filter(Item == "Bananas") %>%
+              group_by(condition) %>%
+              summarise(mean_FM = mean(FoodMiles, na.rm = TRUE)),
+            aes(x = condition, y = 1500, label = paste0("Mean = ", round(mean_FM, 2))), 
+            size = 4, color = "darkblue") +
+  theme_minimal() +
+  geom_jitter(width = 0.1, alpha = 0.5, color = "black") +
+  theme(legend.position = "none")
+
+t.test(FoodMiles ~ condition, data = filter(df_long, Item == "Milk"))
+```
+
+
+
+### Apples (Local vs. Unspecified)
+```{r}
+ggplot(df_long %>% filter(Item == "Apples"), aes(x = condition, y = FoodMiles, fill = condition)) + 
+  geom_violin(alpha = 0.5, trim = FALSE) +
+  scale_y_continuous(trans = "log10", labels = scales::comma_format(), breaks = scales::trans_breaks("log10", function(x) 10^x)) + 
+  scale_x_discrete(limits = c("control", "treatment")) +
+  stat_compare_means(comparisons = list(c("control", "treatment")), method = "t.test", label = "p.signif", color = "darkblue") +
+  scale_fill_manual(values = c("control" = "lightblue", "treatment" = "darkblue")) +
+  labs(x = "Condition", y = "Food Miles (Log Scaled)", fill = "Condition") +
+  geom_text(data = df_long %>%
+              filter(Item == "Apples") %>%
+              group_by(condition) %>%
+              summarise(mean_FM = mean(FoodMiles, na.rm = TRUE)),
+            aes(x = condition, y = 1500, label = paste0("Mean = ", round(mean_FM, 2))), 
+            size = 4, color = "darkblue") +
+  theme_minimal() +
+  geom_jitter(width = 0.1, alpha = 0.5, color = "black") +
+  theme(legend.position = "none")
+
+t.test(FoodMiles ~ condition, data = filter(df_long, Item == "Milk"))
+```
+
+
+### Milk (Local vs. Unspecified)
+```{r}
+ggplot(df_long %>% filter(Item == "Milk"), aes(x = condition, y = FoodMiles, fill = condition)) + 
+  geom_violin(alpha = 0.5, trim = FALSE) +
+  scale_y_continuous(trans = "log10", labels = scales::comma_format(), breaks = scales::trans_breaks("log10", function(x) 10^x)) + 
+  scale_x_discrete(limits = c("control", "treatment")) +
+  stat_compare_means(comparisons = list(c("control", "treatment")), method = "t.test", label = "p.signif", color = "darkblue") +
+  scale_fill_manual(values = c("control" = "lightblue", "treatment" = "darkblue")) +
+  labs(x = "Condition", y = "Food Miles (Log Scaled)", fill = "Condition") +
+  geom_text(data = df_long %>%
+              filter(Item == "Milk") %>%
+              group_by(condition) %>%
+              summarise(mean_FM = mean(FoodMiles, na.rm = TRUE)),
+            aes(x = condition, y = 1500, label = paste0("Mean = ", round(mean_FM, 2))), 
+            size = 4, color = "darkblue") +
+  theme_minimal() +
+  geom_jitter(width = 0.1, alpha = 0.5, color = "black") +
+  theme(legend.position = "none")
+
+t.test(FoodMiles ~ condition, data = filter(df_long, Item == "Milk"))
+```
+
+### Eggs (Local vs. Unspecified)
+```{r}
+ggplot(df_long %>% filter(Item == "Eggs"), aes(x = condition, y = FoodMiles, fill = condition)) + 
+  geom_violin(alpha = 0.5, trim = FALSE) +
+  scale_y_continuous(trans = "log10", labels = scales::comma_format(), breaks = scales::trans_breaks("log10", function(x) 10^x)) + 
+  scale_x_discrete(limits = c("control", "treatment")) +
+  stat_compare_means(comparisons = list(c("control", "treatment")), method = "t.test", label = "p.signif", color = "darkblue") +
+  scale_fill_manual(values = c("control" = "lightblue", "treatment" = "darkblue")) +
+  labs(x = "Condition", y = "Food Miles (Log Scaled)", fill = "Condition") +
+  geom_text(data = df_long %>%
+              filter(Item == "Eggs") %>%
+              group_by(condition) %>%
+              summarise(mean_FM = mean(FoodMiles, na.rm = TRUE)),
+            aes(x = condition, y = 1400, label = paste0("Mean = ", round(mean_FM, 2))), 
+            size = 4, color = "darkblue") +
+  theme_minimal() +
+  geom_jitter(width = 0.1, alpha = 0.5, color = "black") +
+  theme(legend.position = "none")
+
+t.test(FoodMiles ~ condition, data = filter(df_long, Item == "Eggs"))
+
+```
+
+### Coffee (Local vs. Unspecified)
+```{r}
+ggplot(df_long %>% filter(Item == "Coffee"), aes(x = condition, y = FoodMiles, fill = condition)) + 
+  geom_violin(alpha = 0.5, trim = FALSE) +
+  scale_y_continuous(trans = "log10", labels = scales::comma_format(), breaks = scales::trans_breaks("log10", function(x) 10^x)) + 
+  scale_x_discrete(limits = c("control", "treatment")) +
+  stat_compare_means(comparisons = list(c("control", "treatment")), method = "t.test", label = "p.signif", color = "darkblue") +
+  scale_fill_manual(values = c("control" = "lightblue", "treatment" = "darkblue")) +
+  labs(x = "Condition", y = "Food Miles (Log Scaled)", fill = "Condition") +
+  geom_text(data = df_long %>%
+              filter(Item == "Coffee") %>%
+              group_by(condition) %>%
+              summarise(mean_FM = mean(FoodMiles, na.rm = TRUE)),
+            aes(x = condition, y = 12000, label = paste0("Mean = ", round(mean_FM, 2))), 
+            size = 4, color = "darkblue") +
+  theme_minimal() +
+  geom_jitter(width = 0.1, alpha = 0.5, color = "black") +
+  theme(legend.position = "none")
+
+t.test(FoodMiles ~ condition, data = filter(df_long, Item == "Coffee"))
+
+```
+
+# Rank Difference Across Conditions
+## Model Free Visualization
+```{r}
+df_summary <- df_long %>%
+  group_by(condition, Item, ObjRank) %>%
+  summarize(mean_value = mean(SubjRank), .groups = "drop")
+
+ggplot(df_summary, aes(x = condition, y = mean_value, group = Item)) +
+  geom_line(aes(color = Item), linewidth = 1) +
+  geom_point(aes(color = Item), size = 2) +
+  scale_color_manual(values = c("Apples" = "blue", "Bananas" = "blue", "SoyMilk" = "blue", "Wine" = "blue", "Milk" = "red", "Eggs" = "red", "Coffee" = "red", "Beef" = "blue")) +
+  labs(x = "Condition", y = "Mean Rank", title = "Mean Item Rank by Condition", subtitle = "From Least (1) to Most (8) CO2e") +
+  scale_x_discrete(labels = c("control" = "Control", "treatment" = "Treatment")) +
+  scale_y_continuous(limits = c(1, 8), breaks = seq(1, 8, 1)) +
+  theme_minimal() +
+  geom_text_repel(aes(label = Item), size = 4, box.padding = 0.5, point.padding = 0.5) +
+  theme(legend.position = "none", 
+        axis.title = element_text(face = "bold"), 
+        plot.subtitle = element_text(hjust = 0.5), 
+        plot.title = element_text(face = "bold", hjust = 0.5))
+```
+
+## Model Free Visualization: Dense Rank Version
+```{r}
+df_summary <- df_summary %>%
+  group_by(condition) %>%
+  mutate(subjrank_mean_implied = dense_rank(mean_value)) %>%
+  ungroup()
+
+ggplot(df_summary, aes(x = condition, y = subjrank_mean_implied, group = Item)) +
+  geom_line(aes(color = Item), linewidth = 1) +
+  geom_point(aes(color = Item), size = 2) +
+  scale_color_manual(values = c("Apples" = "blue", "Bananas" = "blue", "SoyMilk" = "blue", "Wine" = "blue", "Milk" = "red", "Eggs" = "red", "Coffee" = "red", "Beef" = "blue")) +
+  labs(x = "Condition", y = "Mean Rank", title = "Implied Rank Order", subtitle = "From Least (1) to Most (8) CO2e") +
+  scale_x_discrete(labels = c("control" = "Control", "treatment" = "Treatment")) +
+  scale_y_continuous(limits = c(1, 8), breaks = seq(1, 8, 1)) +
+  theme_minimal() +
+  geom_text_repel(aes(label = Item), size = 4, box.padding = 0.5, point.padding = 0.5) +
+  theme(legend.position = "none", 
+        axis.title = element_text(face = "bold"), 
+        plot.subtitle = element_text(hjust = 0.5), 
+        plot.title = element_text(face = "bold", hjust = 0.5))
+```
+
+## Models
+### lm_robust
+```{r}
+df_m1 <- df_long %>%
+  filter(Item %in% c("Milk", "Eggs", "Coffee"))
+
+m1 <- lm_robust(SubjRank ~ Item * condition, clusters = ResponseId, data = df_m1)
+
+tab_model(m1, show.ci = F, show.stat = T, show.se = T, show.re.var = T, show.icc = F)
+```
+
+### Repeated-Measures ANOVA (with Contrasts) 
+```{r}
+df_anova <- df_long %>% 
+  mutate(Item = factor(Item, levels = c("Apples", "Bananas", "SoyMilk", "Wine", "Milk", "Eggs", "Coffee", "Beef")))
+
+contrasts(df_anova$Item) <- contr.treatment(levels(df_anova$Item), base = which(levels(df_anova$Item) == "Apples"))
+contrasts(df_anova$condition) <- contr.treatment(levels(df_anova$condition), base = which(levels(df_anova$condition) == "control"))
+
+aov1 <- aov(SubjRank ~ Item * condition + Error(ResponseId / Item), data = df_anova)
+
+summary(aov1)
+
+#Individual
+emmeans_item_condition <- emmeans(aov1, pairwise ~ condition | Item)
+summary(emmeans_item_condition)
+```
+
+### Grouped Items ANOVA
+Group items into "target" vs. "non-target" categories to increase statistical power by reducing the number of levels (in Item).
+```{r}
+df_anova <- df_anova %>%
+  mutate(ItemGroup = ifelse(Item %in% c("Milk", "Eggs", "Coffee"), "Target", "Non-Target"))
+
+aov2 <- aov(SubjRank ~ ItemGroup * condition + Error(ResponseId / ItemGroup), data = df_anova)
+summary(aov2)
+
+# lm_robust using ItemGroup
+robust_group <- lm_robust(SubjRank ~ ItemGroup * condition, clusters = ResponseId, data = df_anova)
+summary(robust_group)
+tab_model(robust_group)
+
+# XUWEN MODEL: Equivalent lmer Model: M2 adds an item random effect on the basis of M1
+## M4 is the best working model.
+M4<-lmer(SubjRank ~ ItemGroup * condition +(1|Item), data = df_anova)
+tab_model(M4,dv.labels = c("Subj Random_eff","Add Item Random_eff"))
+anova(M4) 
+
+### Contrast Coding Model as in S1
+
+df_anova_contrast <- df_anova %>%
+  mutate(avg_eff.contrast = case_when(ItemGroup == "Target" & condition == "treatment" ~ 0.5,
+         ItemGroup == "Target" & condition == "control" ~ -0.5,
+         TRUE ~ 0),
+         
+         Milk_eff.contrast = case_when(Item == "Milk" & condition == "treatment" ~ 0.5,
+         Item =="Milk" & condition == "control" ~ -0.5,
+         TRUE ~ 0),
+         
+         Eggs_eff.contrast = case_when(Item =="Eggs" & condition == "treatment" ~ 0.5,
+         Item =="Eggs" & condition == "control" ~ -0.5,
+         TRUE ~ 0),
+         
+         Coffee_eff.contrast = case_when(Item =="Coffee" & condition == "treatment" ~ 0.5,
+         Item =="Coffee" & condition == "control" ~ -0.5,
+         TRUE ~ 0))
+
+XM_p.avg <- lmer(SubjRank ~ avg_eff.contrast + (1 | Item), data = df_anova_contrast)
+XM_p.Milk <- lmer(SubjRank ~ Milk_eff.contrast + (1 | Item) , data = df_anova_contrast)
+XM_p.Eggs <- lmer(SubjRank ~ Eggs_eff.contrast + (1 | Item), data = df_anova_contrast)
+XM_p.Coffee <- lmer(SubjRank ~ Coffee_eff.contrast + (1 | Item), data = df_anova_contrast)
+
+tab_model(XM_p.avg, XM_p.Milk, XM_p.Eggs, XM_p.Coffee, dv.labels = c("Average Effect Across Labelled Items", "on Milk", "on Eggs", "on Coffee"))
+
+summary(XM_p.avg)
+
+### Moderation ###
+df_moderation <- df_anova_contrast %>%
+  filter(!ResponseId %in% (df_anova_contrast %>% filter(FoodMiles < 1 | FoodMiles > 12400) %>%
+                             distinct(ResponseId))$ResponseId) %>%
+  mutate(logFoodMiles = log1p(FoodMiles))
+
+FM_mod <- lmer(SubjRank ~ avg_eff.contrast * logFoodMiles + (1 | Item), data = df_moderation)
+
+summary(FM_mod)
+```
+
+### Tukey's
+Cannot be run on the repeated-measures ANOVA.
+```{r}
+aov_tukey <- aov(SubjRank ~ Item * condition, data = df_anova)
+
+tukey_results <- TukeyHSD(aov_tukey)
+
+tukey_interaction <- tukey_results$`Item:condition`
+
+relevant_comparisons <- tukey_interaction[rownames(tukey_interaction) %in% c(
+  "Apples:treatment-Apples:control",
+  "Bananas:treatment-Bananas:control",
+  "SoyMilk:treatment-SoyMilk:control",
+  "Wine:treatment-Wine:control",
+  "Milk:treatment-Milk:control",
+  "Eggs:treatment-Eggs:control",
+  "Coffee:treatment-Coffee:control",
+  "Beef:treatment-Beef:control"),]
+  
+relevant_comparisons
+```
+
+### As a group, the three manipulated milks were ranked as lower-emitting when labeled,
+```{r}
+# Average rank of focal items across conditions
+
+df_avg <- df_anova %>%
+  filter(Item %in% c("Milk", "Eggs", "Coffee")) %>%
+  group_by(ResponseId, condition) %>%
+  summarize(avg_rank = mean(SubjRank), .groups = "drop")
+
+lm_contrast <- lm(avg_rank ~ condition, data = df_avg)
+summary(lm_contrast)
+
+# df_treated <- df_anova_milk %>%
+#   filter(Item %in% c("Coconut", "Soy", "2Percent")) %>%
+#   droplevels()
+# 
+# model <- lmer(SubjRank ~ condition + (1 | Item)  , data = df_treated)
+# summary(model)
+```
+
+### Estimated Marginal Means (emmeans)
+```{r}
+library(emmeans)
+
+emmeans_aov2 <- emmeans(aov2, pairwise ~ ItemGroup | condition)
+emmeans_aov2
+```
+
+# Square Plots
+## Overall Square
+```{r fig.height=6, fig.width=7}
+ggplot(data = df_summary, aes(x = ObjRank, y = mean_value, color = condition)) +
+  scale_color_manual(values = c("control" = "#F8766D", "treatment" = "#619CFF")) +
+  geom_abline(intercept = 0, slope = 1, color="black", linewidth = .5) + 
+  geom_point(size = 2.5) +
+  theme_bw() +
+  geom_smooth(method = "lm", se = F, formula = y ~ x) +
+  theme(plot.margin = margin(t = 0.5, r = 1, b = 0.5, l = 1, "cm"),
+        plot.title = element_text(hjust = .5),
+        plot.subtitle = element_text(hjust = .5),
+        legend.position = "none") +
+   geom_text_repel(label = df_summary$Item) +
+  ylab("Mean Subjective Rank") +
+  scale_y_discrete(limits = factor(1:8), name = "Mean Subjective Rank") +
+  scale_x_discrete(limits = factor(1:8), name = bquote("Objective Rank"), breaks = c(seq(0, 20, by = 1), seq(20, 40, by = 10), seq(80, 300, by = 40))) +
+  coord_fixed(ratio = 1)
+```
+
+## Control Square
+```{r fig.height=6, fig.width=7}
+ggplot(data = filter(df_summary, condition == "control"), aes(x = ObjRank, y = mean_value)) +
+  geom_abline(intercept = 0, slope = 1, color="red", linewidth = .5) + 
+  geom_point(size = 2.5) +
+  theme_bw() +
+  geom_smooth(method = "lm", se = F, formula = y ~ x) +
+  theme(plot.margin = margin(t = 0.5, r = 1, b = 0.5, l = 1, "cm"),
+        plot.title = element_text(hjust = .5),
+        plot.subtitle = element_text(hjust = .5),
+        legend.position = "none") +
+   geom_text_repel(label = filter(df_summary, condition == "control")$Item) +
+  ylab("Mean Subjective Rank") +
+  scale_y_discrete(limits = factor(1:8), name = "Mean Subjective Rank") +
+  scale_x_discrete(limits = factor(1:8), name = bquote("Objective Rank"), breaks = c(seq(0, 20, by = 1), seq(20, 40, by = 10), seq(80, 300, by = 40))) +
+  coord_fixed(ratio = 1)
+```
+
+## Treatment Square
+```{r fig.height=6, fig.width=7}
+ggplot(data = filter(df_summary, condition == "treatment"), aes(x = ObjRank, y = mean_value)) +
+  geom_abline(intercept = 0, slope = 1, color="red", linewidth = .5) + 
+  geom_point(size = 2.5) +
+  theme_bw() +
+  geom_smooth(method = "lm", se = F, formula = y ~ x) +
+  theme(plot.margin = margin(t = 0.5, r = 1, b = 0.5, l = 1, "cm"),
+        plot.title = element_text(hjust = .5),
+        plot.subtitle = element_text(hjust = .5),
+        legend.position = "none") +
+   geom_text_repel(label = filter(df_summary, condition == "treatment")$Item) +
+  ylab("Mean Subjective Rank") +
+  scale_y_discrete(limits = factor(1:8), name = "Mean Subjective Rank") +
+  scale_x_discrete(limits = factor(1:8), name = bquote("Objective Rank"), breaks = c(seq(0, 20, by = 1), seq(20, 40, by = 10), seq(80, 300, by = 40))) +
+  coord_fixed(ratio = 1)
+```
+
+# Attribute Substitution Models
+```{r}
+NewMod <- lmer(FoodMilesZ ~ SubjRank * condition + (1 | ResponseId), data = df_long)
+tab_model(NewMod)
+```
+
+```{r}
+ASM1 <- lm_robust(SubjRank ~ FoodMilesZ, clusters = ResponseId, data = df_long)
+ASM2 <- lm_robust(SubjRank ~ FoodMilesZ * condition, clusters = ResponseId, data = df_long)
+
+tab_model(ASM1, ASM2, show.ci = F, show.stat = T, show.se = T, show.re.var = T, show.icc = F)
+```
+
+## By Condition
+```{r}
+CASM <- lm_robust(SubjRank ~ FoodMilesZ, clusters = ResponseId, data = filter(df_long, condition == "control"))
+TASM <- lm_robust(SubjRank ~ FoodMilesZ, clusters = ResponseId, data = filter(df_long, condition == "treatment"))
+
+tab_model(CASM, TASM, show.ci = F, show.stat = T, show.se = T, show.re.var = T, show.icc = F)
+```
+
+## By Condition (Local Foods Only)
+```{r}
+CASM_Local <- lm_robust(SubjRank ~ FoodMilesZ, clusters = ResponseId, data = filter(df_long, condition == "control", Item %in% c("Milk", "Eggs", "Coffee")))
+TASM_Local <- lm_robust(SubjRank ~ FoodMilesZ, clusters = ResponseId, data = filter(df_long, condition == "treatment", Item %in% c("Milk", "Eggs", "Coffee")))
+
+tab_model(CASM_Local, TASM_Local, show.ci = F, show.stat = T, show.se = T, show.re.var = T, show.icc = F)
+```
+
+# Manipulation Check Items
+```{r}
+df_ManipCheck_long <- df %>%
+  pivot_longer(cols = starts_with("mc_"),
+               names_to = c(".value", "Consideration"),
+               names_pattern = "(.*)_(.*)") %>%
+  rename(ManipulationCheck = mc)
+
+head(df_ManipCheck_long)
+```
+
+## Overall Response Distribution
+```{r}
+ggplot(df_ManipCheck_long, aes(x = ManipulationCheck)) +
+  labs(x = "No (0) to High (5) Consideration", y = "Count") +
+  geom_histogram(binwidth = .5, fill = "darkblue", color = "blue") +
+  geom_density(aes(y = after_stat(count)), fill = "blue", alpha = .2) +
+  facet_wrap(~ Consideration, ncol = 4) +
+  theme_minimal()
+```
+
+## Response Distribution By Condition
+```{r}
+ggplot(df_ManipCheck_long, aes(x = ManipulationCheck)) +
+  labs(x = "No (0) to High (5) Consideration", y = "Count") +
+  geom_histogram(binwidth = 1, fill = "darkblue", color = "blue") +
+  geom_density(aes(y = after_stat(count)), fill = "blue", alpha = .2) +
+  facet_grid(Consideration ~ condition) +
+  theme_minimal()
+```
+
+## Response Distribution By Condition and Item
+### Farm
+```{r}
+ggplot(df_ManipCheck_long %>% filter(Consideration == "farm"), aes(x = condition, y = ManipulationCheck, fill = condition)) + 
+  geom_violin(alpha = 0.5, trim = FALSE) +
+  coord_cartesian(ylim = c(-0.5, 5.5)) +
+  scale_x_discrete(limits = c("control", "treatment")) +
+  stat_compare_means(comparisons = list(c("control", "treatment")), method = "t.test", label = "p.signif", color = "darkblue") +
+  scale_fill_manual(values = c("control" = "lightblue", "treatment" = "darkblue")) +
+  labs(title = "Consideration of: Farm", x = "Condition", y = "No (1) to High (5) Consideration", fill = "Condition") +
+  geom_text(data = df_ManipCheck_long %>%
+              filter(Consideration == "farm") %>%
+              group_by(condition) %>%
+              summarise(mean_ManipCheck = mean(ManipulationCheck, na.rm = TRUE)), 
+            aes(x = condition, y = -0.5, label = paste0("Mean = ", round(mean_ManipCheck, 2))), 
+            size = 4, color = "darkblue") +
+  theme_minimal() +
+  geom_jitter(width = 0.1, alpha = 0.5, color = "black") +
+  theme(legend.position = "none")
+```
+
+### Knowledge
+```{r}
+ggplot(df_ManipCheck_long %>% filter(Consideration == "knowledge"), aes(x = condition, y = ManipulationCheck, fill = condition)) + 
+  geom_violin(alpha = 0.5, trim = FALSE) +
+  coord_cartesian(ylim = c(-0.5, 5.5)) +
+  scale_x_discrete(limits = c("control", "treatment")) +
+  stat_compare_means(comparisons = list(c("control", "treatment")), method = "t.test", label = "p.signif", color = "darkblue") +
+  scale_fill_manual(values = c("control" = "lightblue", "treatment" = "darkblue")) +
+  labs(title = "Consideration of: Knowledge", x = "Condition", y = "No (1) to High (5) Consideration", fill = "Condition") +
+  geom_text(data = df_ManipCheck_long %>%
+              filter(Consideration == "knowledge") %>%
+              group_by(condition) %>%
+              summarise(mean_ManipCheck = mean(ManipulationCheck, na.rm = TRUE)), 
+            aes(x = condition, y = -0.5, label = paste0("Mean = ", round(mean_ManipCheck, 2))), 
+            size = 4, color = "darkblue") +
+  theme_minimal() +
+  geom_jitter(width = 0.1, alpha = 0.5, color = "black") +
+  theme(legend.position = "none")
+```
+
+### Media
+```{r}
+ggplot(df_ManipCheck_long %>% filter(Consideration == "media"), aes(x = condition, y = ManipulationCheck, fill = condition)) + 
+  geom_violin(alpha = 0.5, trim = FALSE) +
+  coord_cartesian(ylim = c(-0.5, 5.5)) +
+  scale_x_discrete(limits = c("control", "treatment")) +
+  stat_compare_means(comparisons = list(c("control", "treatment")), method = "t.test", label = "p.signif", color = "darkblue") +
+  scale_fill_manual(values = c("control" = "lightblue", "treatment" = "darkblue")) +
+  labs(title = "Consideration of: Media", x = "Condition", y = "No (1) to High (5) Consideration", fill = "Condition") +
+  geom_text(data = df_ManipCheck_long %>%
+              filter(Consideration == "media") %>%
+              group_by(condition) %>%
+              summarise(mean_ManipCheck = mean(ManipulationCheck, na.rm = TRUE)), 
+            aes(x = condition, y = -0.5, label = paste0("Mean = ", round(mean_ManipCheck, 2))), 
+            size = 4, color = "darkblue") +
+  theme_minimal() +
+  geom_jitter(width = 0.1, alpha = 0.5, color = "black") +
+  theme(legend.position = "none")
+
+t.test(ManipulationCheck ~ condition, data = filter(df_ManipCheck_long,Consideration == "media"))
+```
+
+### Preference
+```{r}
+ggplot(df_ManipCheck_long %>% filter(Consideration == "preference"), aes(x = condition, y = ManipulationCheck, fill = condition)) + 
+  geom_violin(alpha = 0.5, trim = FALSE) +
+  coord_cartesian(ylim = c(-0.5, 5.5)) +
+  scale_x_discrete(limits = c("control", "treatment")) +
+  stat_compare_means(comparisons = list(c("control", "treatment")), method = "t.test", label = "p.signif", color = "darkblue") +
+  scale_fill_manual(values = c("control" = "lightblue", "treatment" = "darkblue")) +
+  labs(title = "Consideration of: Preference", x = "Condition", y = "No (1) to High (5) Consideration", fill = "Condition") +
+  geom_text(data = df_ManipCheck_long %>%
+              filter(Consideration == "preference") %>%
+              group_by(condition) %>%
+              summarise(mean_ManipCheck = mean(ManipulationCheck, na.rm = TRUE)), 
+            aes(x = condition, y = -0.5, label = paste0("Mean = ", round(mean_ManipCheck, 2))), 
+            size = 4, color = "darkblue") +
+  theme_minimal() +
+  geom_jitter(width = 0.1, alpha = 0.5, color = "black") +
+  theme(legend.position = "none")
+```
+
+### Frequency
+```{r}
+ggplot(df_ManipCheck_long %>% filter(Consideration == "frequency"), aes(x = condition, y = ManipulationCheck, fill = condition)) + 
+  geom_violin(alpha = 0.5, trim = FALSE) +
+  coord_cartesian(ylim = c(-0.5, 5.5)) +
+  scale_x_discrete(limits = c("control", "treatment")) +
+  stat_compare_means(comparisons = list(c("control", "treatment")), method = "t.test", label = "p.signif", color = "darkblue") +
+  scale_fill_manual(values = c("control" = "lightblue", "treatment" = "darkblue")) +
+  labs(title = "Consideration of: Frequency", x = "Condition", y = "No (1) to High (5) Consideration", fill = "Condition") +
+  geom_text(data = df_ManipCheck_long %>%
+              filter(Consideration == "frequency") %>%
+              group_by(condition) %>%
+              summarise(mean_ManipCheck = mean(ManipulationCheck, na.rm = TRUE)), 
+            aes(x = condition, y = -0.5, label = paste0("Mean = ", round(mean_ManipCheck, 2))), 
+            size = 4, color = "darkblue") +
+  theme_minimal() +
+  geom_jitter(width = 0.1, alpha = 0.5, color = "black") +
+  theme(legend.position = "none")
+```
+
+### Local
+```{r}
+ggplot(df_ManipCheck_long %>% filter(Consideration == "local"), aes(x = condition, y = ManipulationCheck, fill = condition)) + 
+  geom_violin(alpha = 0.5, trim = FALSE) +
+  coord_cartesian(ylim = c(-0.5, 5.5)) +
+  scale_x_discrete(limits = c("control", "treatment")) +
+  stat_compare_means(comparisons = list(c("control", "treatment")), method = "t.test", label = "p.signif", color = "darkblue") +
+  scale_fill_manual(values = c("control" = "lightblue", "treatment" = "darkblue")) +
+  labs(title = "Consideration of: Local", x = "Condition", y = "No (1) to High (5) Consideration", fill = "Condition") +
+  geom_text(data = df_ManipCheck_long %>%
+              filter(Consideration == "local") %>%
+              group_by(condition) %>%
+              summarise(mean_ManipCheck = mean(ManipulationCheck, na.rm = TRUE)), 
+            aes(x = condition, y = -0.5, label = paste0("Mean = ", round(mean_ManipCheck, 2))), 
+            size = 4, color = "darkblue") +
+  theme_minimal() +
+  geom_jitter(width = 0.1, alpha = 0.5, color = "black") +
+  theme(legend.position = "none")
+
+t.test(ManipulationCheck ~ condition, data = filter(df_ManipCheck_long,Consideration == "local"))
+```
+
+### Package
+```{r}
+ggplot(df_ManipCheck_long %>% filter(Consideration == "package"), aes(x = condition, y = ManipulationCheck, fill = condition)) + 
+  geom_violin(alpha = 0.5, trim = FALSE) +
+  coord_cartesian(ylim = c(-0.5, 5.5)) +
+  scale_x_discrete(limits = c("control", "treatment")) +
+  stat_compare_means(comparisons = list(c("control", "treatment")), method = "t.test", label = "p.signif", color = "darkblue") +
+  scale_fill_manual(values = c("control" = "lightblue", "treatment" = "darkblue")) +
+  labs(title = "Consideration of: Package", x = "Condition", y = "No (1) to High (5) Consideration", fill = "Condition") +
+  geom_text(data = df_ManipCheck_long %>%
+              filter(Consideration == "package") %>%
+              group_by(condition) %>%
+              summarise(mean_ManipCheck = mean(ManipulationCheck, na.rm = TRUE)), 
+            aes(x = condition, y = -0.5, label = paste0("Mean = ", round(mean_ManipCheck, 2))), 
+            size = 4, color = "darkblue") +
+  theme_minimal() +
+  geom_jitter(width = 0.1, alpha = 0.5, color = "black") +
+  theme(legend.position = "none")
+```
+
+### Process
+```{r}
+ggplot(df_ManipCheck_long %>% filter(Consideration == "process"), aes(x = condition, y = ManipulationCheck, fill = condition)) + 
+  geom_violin(alpha = 0.5, trim = FALSE) +
+  coord_cartesian(ylim = c(-0.5, 5.5)) +
+  scale_x_discrete(limits = c("control", "treatment")) +
+  stat_compare_means(comparisons = list(c("control", "treatment")), method = "t.test", label = "p.signif", color = "darkblue") +
+  scale_fill_manual(values = c("control" = "lightblue", "treatment" = "darkblue")) +
+  labs(title = "Consideration of: Process", x = "Condition", y = "No (1) to High (5) Consideration", fill = "Condition") +
+  geom_text(data = df_ManipCheck_long %>%
+              filter(Consideration == "process") %>%
+              group_by(condition) %>%
+              summarise(mean_ManipCheck = mean(ManipulationCheck, na.rm = TRUE)), 
+            aes(x = condition, y = -0.5, label = paste0("Mean = ", round(mean_ManipCheck, 2))), 
+            size = 4, color = "darkblue") +
+  theme_minimal() +
+  geom_jitter(width = 0.1, alpha = 0.5, color = "black") +
+  theme(legend.position = "none")
+```
+
+# LLM / Open Text Response
+```{r message = FALSE, warning = FALSE}
+df_LLM <- df %>%
+  select(ResponseId, open_text) %>%
+  rename(participant_id = ResponseId,
+         verbal_response = open_text)
+
+OPENAI_API_KEY <- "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"
+
+library(httr)
+library(jsonlite)
+library(tidyverse)
+library(stringr)
+library(readr)
+library(ggplot2)
+```
+
+## Create Key Functions
+### Function to Call ChatGPT
+```{r}
+chat4 <- function(system, user_assistant, model = "chatgpt-4o-latest", json = FALSE) {
+  
+  # Input Validation
+  if (!is.character(system)) stop("`system` should be a string")
+  if (!is.list(user_assistant)) stop("`user_assistant` should be a list")
+  
+  # Construct System and User/Assistant Messages
+  system_msg <- list(list(role = "system", content = system))
+  user_assistant_msgs <- lapply(seq_along(user_assistant), function(i) {
+    if (i %% 2 == 0) {list(role = "assistant", content = user_assistant[[i]])} 
+    else {list(role = "user", content = user_assistant[[i]])}})
+  msgs <- c(system_msg, user_assistant_msgs)
+  
+  # Build the Request Body
+  body <- list(model = model, messages = msgs, temperature = 0)
+  if (json) {body$response_format <- list(type = "json_object")}
+  
+  # Send API Request
+  response <- POST(
+    url = "https://api.openai.com/v1/chat/completions",
+    add_headers(
+      `Authorization` = paste("Bearer", OPENAI_API_KEY),
+      `Content-Type` = "application/json"),
+    body = toJSON(body, auto_unbox = TRUE),
+    encode = "json")
+  
+  # Parse and Return the Response Content
+  content(response)$choices[[1]]$message$content}
+```
+
+### Function to Test Prompts
+```{r}
+test_unit <- function(system_msg, user_msg, target_column, df_LLM, num_tests = 5, model = "chatgpt-4o-latest") {
+  
+  # Input validation
+  if (!(target_column %in% colnames(df_LLM))) {
+    stop(sprintf("Column '%s' not found in the DataFrame.", target_column))}
+  if (num_tests > nrow(df_LLM)) {
+    stop(sprintf("Number of tests (%d) exceeds the DataFrame size (%d).", num_tests, nrow(df_LLM)))}
+  
+# Sample Data Frame
+set.seed(42)
+df_sample <- df_LLM %>% slice_sample(n = num_tests)
+
+cat(sprintf("\nRunning %d tests for prompt: %s\n", num_tests, user_msg))
+cat(rep("-", 80), "\n", sep = "")
+
+results <- list()
+for (idx in seq_len(num_tests)) {
+  row <- df_sample[idx, ]
+  verbal_response <- row[[target_column]]
+  current_system_msg <- sprintf("%s\nParticipant response: %s", system_msg, verbal_response)
+
+  # Print Progress
+  cat(sprintf("\nTest %d/%d (Row Index: %d)\n", 
+              idx, num_tests, as.integer(rownames(df_sample)[idx])))
+  cat("Participant response:", verbal_response, "\n")
+
+  # Attempt to Get GPT Response
+  tryCatch({
+    assistant_msg <- chat4(
+      system = current_system_msg,
+      user_assistant = list(user_msg),
+      model = model)
+    status <- "success"}, 
+    error = function(e) {
+    cat(sprintf("Error: %s\n", e$message))
+    assistant_msg <<- NULL
+    status <<- sprintf("error: %s", e$message)})
+
+  # Store Results
+  result_entry <- list(
+    test_number = idx,
+    example_index = as.integer(rownames(df_sample)[idx]),  # Indexing fixed here
+    participant_id = row$participant_id,
+    verbal_response = verbal_response,
+    assistant_response = assistant_msg,
+    status = status)
+  results <- append(results, list(result_entry))
+
+  # Print Response
+  cat(sprintf("Status: %s\n", status))
+  cat(sprintf("GPT Answer: %s\n", ifelse(is.null(assistant_msg), "N/A", assistant_msg)))
+  cat(rep("-", 80), "\n", sep = "")}
+
+  # Print Summary
+  success_count <- sum(sapply(results, function(r) r$status == "success"))
+  cat("\nTest Summary:\n")
+  cat(sprintf("Total tests: %d\n", num_tests))
+  cat(sprintf("Successful: %d\n", success_count))
+  cat(sprintf("Failed: %d\n", num_tests - success_count))
+
+  return(results)}
+```
+
+### Function to Proccess Full Dataset
+```{r}
+apply_to_all <- function(system_msg, user_msg, target_column, df_LLM, new_column_name, model = "gpt-4o-latest", batch_size = 10) {
+  
+  # Input Validation
+  if (!(target_column %in% colnames(df_LLM))) {
+    stop(sprintf("Column '%s' not found in the DataFrame.", target_column))}
+  if (new_column_name %in% colnames(df_LLM)) {
+    message(sprintf("Warning: Column '%s' already exists and will be overwritten.", new_column_name))}
+
+  # Initialize Tracking Variables
+  # results <- vector("list", nrow(df_LLM))
+  results <- rep("-999", nrow(df_LLM)) # NEW LINE REPLACING THE ONE ABOVE
+  errors <- list()
+  start_time <- Sys.time()
+  total_rows <- nrow(df_LLM)
+
+  message(sprintf("\nProcessing %d rows...", total_rows))
+  message(sprintf("Adding results to column: %s", new_column_name))
+  cat(rep("-", 80), "\n", sep = "")
+
+  for (index in seq_len(total_rows)) {
+    verbal_response <- df_LLM[[target_column]][index]
+    full_system_msg <- paste0(system_msg, verbal_response)
+
+    tryCatch({
+      # Get response from GPT
+      assistant_msg <- chat4(
+        system = full_system_msg,
+        user_assistant = list(user_msg),
+        model = model)
+
+      # Try to Parse as JSON if Possible, Otherwise Use Raw Response
+      formatted_response <- tryCatch({
+        jsonlite::fromJSON(assistant_msg)
+        jsonlite::toJSON(assistant_msg)},
+        error = function(e) {
+        assistant_msg})
+
+      # results[[index]] <- formatted_response}, 
+      if (!is.null(formatted_response)) {
+        results[index] <- formatted_response}}, # NEW LINES REPLACING THE ABOVE
+      
+      error = function(e) {
+      error_msg <- sprintf("Error at index %d: %s", index, e$message)
+      errors <<- append(errors, list(list(index = index, error = e$message)))
+      results[[index]] <- "-999"
+      message(error_msg)})
+
+    # Progress Tracking
+    if ((index %% batch_size == 0) || (index == total_rows)) {
+      elapsed_time <- as.numeric(difftime(Sys.time(), start_time, units = "secs"))
+      avg_time_per_row <- elapsed_time / index
+      remaining_rows <- total_rows - index
+      est_remaining_time <- remaining_rows * avg_time_per_row
+
+      message(sprintf(
+        "Processed %d/%d rows (%.1f%%) - Est. remaining time: %.1f minutes",
+        index, total_rows, (index / total_rows) * 100, est_remaining_time / 60))}}
+
+  # Add Results to Data Frame
+  results <- ifelse(is.na(results), "-999", results) # NEW LINE TO SOLVE ERROR: "replacement has [X] rows, data has [Y]"
+
+  df_LLM[[new_column_name]] <- unlist(results)
+
+  # Print Summary
+  message("\nProcessing Complete!")
+  cat(rep("-", 80), "\n", sep = "")
+  message(sprintf("Total rows processed: %d", total_rows))
+  message(sprintf("Successful responses: %d", total_rows - length(errors)))
+  message(sprintf("Errors encountered: %d", length(errors)))
+  if (length(errors) > 0) {
+    message("\nError Summary:")
+    error_counts <- table(sapply(errors, function(e) e$error))
+    for (error in names(error_counts)) {
+      message(sprintf("- %s: %d occurrences", error, error_counts[[error]]))}} 
+  
+  return(df_LLM)}
+```
+
+### Function to Clean GPT Output
+```{r}
+clean_column_responses <- function(df_LLM, column_name, intro_phrase) {
+  
+  # Input Validation
+  if (!column_name %in% colnames(df_LLM)) {
+    stop(sprintf("Column '%s' not found in the DataFrame.", column_name))}
+  
+  # Clean the Specified Column
+  df_LLM[[column_name]] <- sapply(df_LLM[[column_name]], function(response) {
+    if (is.character(response)) {
+      response <- gsub("\\*", "", response)  
+      response <- gsub(paste0("^", intro_phrase), "", response)  
+      return(trimws(response))} 
+    return(response)})
+  return(df_LLM)}
+```
+
+### Function to Split Attribute List
+```{r}
+split_attributes <- function(df_LLM, column_name, new_prefix) {
+  
+  # Input Validation
+  if (!column_name %in% colnames(df_LLM)) {
+    stop(sprintf("Column '%s' not found in the DataFrame.", column_name))}
+  
+  # Split Attributes Column by Semicolon
+  split_data <- strsplit(df_LLM[[column_name]], ";")
+  
+  # Find Max. Attributes
+  max_attributes <- max(sapply(split_data, length))
+  
+  # Create New Columns for Each Attribute
+  for (i in seq_len(max_attributes)) {
+    new_column_name <- paste0(new_prefix, "_", i)
+    df_LLM[[new_column_name]] <- sapply(split_data, function(x) ifelse(length(x) >= i, trimws(x[i]), NA))}
+  
+  return(df_LLM)}
+```
+
+## Experimental Side 
+### Run Test Prompt Function
+```{r message = FALSE, warning = FALSE}
+system_msg <- "You are a helpful research assistant who can help me identify heuristic attributes mentioned or implied in a response by a survey participant.
+
+The survey response was written by the participant in response to being asked to write about what they considered when ranking a set of foods from most to least carbon emissions. The set of foods included apples, bananas, soy milk, wine, milk, eggs, coffee, and beef. 
+
+Because most people have no knowledge of the actual carbon emissions of these foods, they often rely on substituted attributes (seemingly related attributes that come more easily to mind) to make their decisions through a process called attribute substitution (that occurs when a person makes a judgment based on a heuristic attribute that's more easily accessible than the target attribute).
+
+A heuristic attribute must be something that allows for comparison across multiple items. For example, a participant may respond that they ‘thought about how much each of the foods cost to buy’ which suggests that the participant considered the cost of each item and used this judgment to help rank the items. This indicates reliance on a 'cost' heuristic attribute. 
+
+Alternatively, a participant may respond that they ‘thought about how apples pair well with honey.’ This does not indicate reliance on a heuristic attribute, rather it is a consideration related to only one item in the set (apples) and does not allow for comparison across multiple items.
+
+Try to focus on high-level heuristic attributes instead of highly specific considerations. 
+
+Sometimes the response may seem to indicate reliance on a heuristic attribute, but actually just restates the target attribute. For example, a participant may respond that they ‘thought about which foods have the most emissions’, which is simply rephrasing the question that was asked of them.
+
+Sometimes the response will not indicate reliance on any heuristic attribute.
+
+Remember that a heuristic attribute is not just something that someone thinks about, rather, it is an attribute seemingly related to the target attribute, but easier to access."
+
+user_msg <- paste0("What heuristic attributes did the participant mention or imply that they relied on? Respond with **The attributes substituted are: X**",
+
+"where X is a list of unique heuristic attributes mentioned or implied, separated by semicolons and presented in the order that they appeared in the participant's response.",
+
+"Remember that you should identify broad buckets of heuristic attributes. For example, saying 'cost' for anything to do with the price of the goods.",
+
+"If the same heuristic attribute appears more than once within a participant's response, only include it once. Do not provide the same heuristic attribute multuple times for a participant, even if it is indicated multiple times in their response.",
+
+"If the response does not mention or imply any heuristic attributes, respond with NONE.",
+
+"Respond with -999 if you cannot figure it out. Do not provide any other response, any unmentioned items, or any attributes that were not mentioned or indicated by the participant.")
+
+# df_LLM_Test <- test_unit(system_msg, user_msg, "verbal_response", df_LLM, num_tests = 5)
+# 
+# df_LLM_Test <- do.call(rbind, lapply(df_LLM_Test, as.data.frame))
+# 
+# rownames(df_LLM_Test) <- NULL
+# 
+# df_LLM_Test <- df_LLM_Test %>% select(-test_number, -example_index, -status)
+
+# print(df_LLM_Test)
+```
+
+### Run Full Data Function
+```{r message = FALSE, warning = FALSE}
+system_msg <- "You are a helpful research assistant who can help me identify heuristic attributes mentioned or implied in a response by a survey participant.
+
+The survey response was written by the participant in response to being asked to write about what they considered when ranking a set of foods from most to least carbon emissions. The set of foods included apples, bananas, soy milk, wine, milk, eggs, coffee, and beef. 
+
+Because most people have no knowledge of the actual carbon emissions of these foods, they often rely on substituted attributes (seemingly related attributes that come more easily to mind) to make their decisions through a process called attribute substitution (that occurs when a person makes a judgment based on a heuristic attribute that's more easily accessible than the target attribute).
+
+A heuristic attribute must be something that allows for comparison across multiple items. For example, a participant may respond that they ‘thought about how much each of the foods cost to buy’ which suggests that the participant considered the cost of each item and used this judgment to help rank the items. This indicates reliance on a 'cost' heuristic attribute. 
+
+Alternatively, a participant may respond that they ‘thought about how apples pair well with honey.’ This does not indicate reliance on a heuristic attribute, rather it is a consideration related to only one item in the set (apples) and does not allow for comparison across multiple items.
+
+Try to focus on high-level heuristic attributes instead of highly specific considerations.
+
+Sometimes the response may seem to indicate reliance on a heuristic attribute, but actually just restates the target attribute. For example, a participant may respond that they ‘thought about which foods have the most emissions’, which is simply rephrasing the question that was asked of them.
+
+Sometimes the response will not indicate reliance on any heuristic attribute.
+
+Remember that a heuristic attribute is not just something that someone thinks about, rather, it is an attribute seemingly related to the target attribute, but easier to access."
+
+user_msg <- paste0("What heuristic attributes did the participant mention or imply that they relied on? Respond with **The attributes substituted are: X**",
+
+"where X is a list of unique heuristic attributes mentioned or implied, separated by semicolons and presented in the order that they appeared in the participant's response.",
+
+"If the same heuristic attribute appears more than once within a participant's response, only include it once. Do not provide the same heuristic attribute multuple times for a participant, even if it is indicated multiple times in their response.",
+
+"If the response does not mention or imply any heuristic attributes, respond with NONE.",
+
+"Respond with -999 if you cannot figure it out. Do not provide any other response, any unmentioned items, or any attributes that were not mentioned or indicated by the participant.")
+
+# df_LLM <- apply_to_all(system_msg, user_msg, "verbal_response", df_LLM, "attributes", model = "gpt-4o")
+
+# print(df_LLM)
+```
+
+### Run Cleaning Function
+```{r}
+# df_LLM <- clean_column_responses(df_LLM, "attributes", "The attributes substituted are:")
+
+# print(head(df_LLM))
+```
+
+### Run Attribute Split Function
+```{r}
+# df_LLM <- split_attributes(df_LLM, "attributes", "Attribute")
+
+# print(head(df_LLM))
+```
+
+### Pivot DF Longer (One Row per Attribute)
+```{r}
+# df_LLM_Long <- df_LLM %>%
+#   pivot_longer(
+#     cols = starts_with("Attribute_"),
+#     names_to = "Attribute_Number",
+#     values_to = "Attribute",
+#     values_drop_na = TRUE) %>%
+#   select(-Attribute_Number)
+```
+
+### Cleaned df_long for Viewing
+```{r}
+# df_LLM_Long_Clean <- df_LLM_Long %>%
+#   select(participant_id, verbal_response, Attribute) %>%
+#   rename(ID = participant_id) %>%
+#   filter(!str_detect(Attribute, "I'm sorry")) %>%
+#   filter(Attribute != "NONE") %>%
+#   filter(Attribute != '["-999"]') %>%
+#   as.data.frame()
+
+# print(df_LLM_Long_Clean)
+```
+
+### Attribute Frequencies
+```{r}
+# attribute_counts <- df_LLM_Long_Clean %>%
+#   rename(ResponseId = ID) %>%
+#   left_join(df %>% select(ResponseId, condition, Tau), by = "ResponseId") %>%
+#   group_by(condition, Attribute) %>%
+#   summarise(Count = n(), .groups = "drop") %>%
+#   complete(Attribute, condition, fill = list(Count = 0)) %>%
+#   ungroup()
+#   
+# ggplot(attribute_counts, aes(x = reorder(Attribute, -Count), y = Count, fill = condition)) +
+#   geom_bar(stat = "identity", alpha = 0.8, position = position_dodge(width = .9), width = 0.7) +
+#   labs(title = "Incidence of Each Attribute Identified by LLM by Condition", x = "Attribute", y = "Count") +
+#   theme_minimal() +
+#   theme(axis.title = element_text(face = "bold"),
+#         axis.text.x = element_text(angle = 45, hjust = 1),
+#         plot.title = element_text(face = "bold", hjust = 0.5))
+```

@@ -1,0 +1,1279 @@
+---
+title: "Drag and Drop Lottery (Preference) Main Study (N=200) - Binary Choices"
+date: "`r format(Sys.time(), '%d %B, %Y')`"
+output: 
+  html_document:
+    df_print: paged 
+    toc: true
+    toc_depth: 5
+    toc_float: 
+      collapsed: true
+    code_folding: hide
+  html_notebook: 
+    toc: yes
+    toc_depth: '5'
+---
+
+<style type="text/css">
+  body{
+  font-size: 12pt;
+  font-family: times;
+  line-height: 200%;
+}
+h1 {
+  font-size: 24pt;
+  font-weight: 800;
+}
+h2 {
+  font-size: 20pt;
+  font-weight: 800;
+}
+
+h3 {
+  font-size: 16pt;
+  font-weight: 800;
+}
+
+</style>
+
+
+# Setup, Filter, General Descriptives
+
+```{r setup, include = F}
+rm(list =ls())
+# install.packages("estimatr")
+library(tidyverse)
+library(psych)
+library(sjPlot)
+library(ordinal)
+library(lme4)
+library(lmerTest)
+library(patchwork)
+library(ggrepel)
+library(purrr)
+library(GGally)
+library(ggpubr)
+library(estimatr)
+
+#### functions ####
+'%notin%' <- Negate('%in%')
+select <- dplyr::select
+na_check <- function(df) {
+  sapply(df, function(x) sum(is.na(x)))
+}
+
+# adjust notebook setup to remove any warning or message in the final knitted html output. 
+
+knitr::opts_chunk$set(
+	message = FALSE,
+	warning = FALSE
+)
+
+select <- dplyr::select
+```
+
+```{r}
+
+master_df.predict<-read.csv("master_df.predict.csv")
+## Getting started ##
+
+# Set WD
+#setwd("C:/Users/Arian/Documents/GitHub/SAB-Lab/Dynamic Rank Order Processes Tracing (DROPT)/Shape and Lottery Experiments/Lottery Study_Preferences/Arians-Sandbox")
+
+# Get both data files; pick and choose from each
+data_num <- read.csv("DROPT_Lotteries_full_num.csv") %>%
+  dplyr::slice(3:n())
+data_text <- read.csv("DROPT_Lotteries_full_text.csv") %>%
+  dplyr::slice(3:n())
+
+# set numeric file as base
+dat <- data_num
+
+# Convert all columns that are not yet numeric but can be to numeric
+dat[] <- lapply(dat, function(col) {
+  if (is.character(col) || is.factor(col)) {
+    suppressWarnings(num_col <- as.numeric(as.character(col)))
+    # If most values are not NA after conversion, assume it's a valid numeric column
+    if (sum(!is.na(num_col)) > 0.8 * length(num_col)) {
+      return(num_col)
+    } else {
+      return(col)  # leave it as-is
+    }
+  } else {
+    return(col)
+  }
+})
+
+```
+
+
+```{r}
+
+## Setup: Merge data frames - take some of the demographic information from the text df
+dat$birthYear <- as.numeric(as.character(data_text$age))
+dat$age <- 2025 - dat$birthYear
+dat$gender <- factor(data_text$gender)
+dat$gender_binary <- ifelse(dat$gender == "Male", "Male",
+                             ifelse(dat$gender == "Female", "Female", NA))
+dat$education <- data_text$education
+dat$education_num <- as.numeric(data_num$education)
+dat$income <- ifelse(dat$income != 10, as.numeric(dat$income), NA)
+
+
+## necessary recoding
+correct_answer <- "1,2,3"
+
+dat <- dat %>%
+  mutate(dose.coded = ifelse(Dose == correct_answer, "Correct", "Incorrect"))
+dat$attn1.coded <- ifelse(dat$attn1 == 2, "Correct", "Incorrect")
+
+dat$dose.coded <- as.factor(dat$dose.coded)
+dat$attn1.coded <- as.factor(dat$attn1.coded)
+
+dat$bonus_belief [dat$bonus_belief== 1] = 'Yes'
+dat$bonus_belief [dat$bonus_belief== 0] = 'No'
+
+dat$bonus_belief <- factor(dat$bonus_belief, levels = names(sort(table(dat$bonus_belief), decreasing = TRUE)))
+
+dat <- dat %>%
+  mutate(StartDate = as.Date(StartDate, format = "%Y-%m-%d")) %>% 
+  rename(Bot_score = "Q_RecaptchaScore") %>% 
+  rename(Fraud_score = "Q_RelevantIDFraudScore") %>%
+  rename(Duration = "Duration..in.seconds.") 
+
+
+## Apply filters
+
+dat <- dat %>%
+  filter(PROLIFIC_PID != "") %>%
+  filter(DistributionChannel != "preview") %>% #
+  filter(Bot_score >= 0.50) %>% #
+  #filter(Fraud_score <= 30) %>%
+  filter(attn1.coded == "Correct") #
+
+
+# failed attention
+# bots (0.5)
+# fraudulent (score?)
+# tau less than 0.5, but only exclude in payoff and prob
+
+filter_summary <- data.frame(
+  Filter_Name = c(
+    'Test Runs (Preview)',
+    'Bot_score =< 0.50',
+    'Attention Check failed',
+    'Sum'
+  ),
+  People_Filtered_Out = c(1,3,6,10)
+)
+```
+
+```{r}
+### PREP: Binary Data ###
+make.rm <-
+  function (constant, repeated, data, contrasts) 
+  {
+    if (!missing(constant) && is.vector(constant)) {
+      if (!missing(repeated) && is.vector(repeated)) {
+        if (!missing(data)) {
+          dd <- dim(data)
+          replen <- length(repeated)
+          if (missing(contrasts)) 
+            contrasts <- ordered(sapply(paste("T", 1:length(repeated), 
+                                              sep = ""), rep, dd[1]))
+          else contrasts <- matrix(sapply(contrasts, rep, 
+                                          dd[1]), ncol = dim(contrasts)[2])
+          if (length(constant) == 1) 
+            cons.col <- rep(data[, constant], replen)
+          else cons.col <- lapply(data[, constant], rep, 
+                                  replen)
+          new.df <- data.frame(cons.col, repdat = as.vector(data.matrix(data[, 
+                                                                             repeated])), contrasts)
+          return(new.df)
+        }
+      }
+    }
+    cat("Usage: make.rm(constant, repeated, data [, contrasts])\n")
+    cat("\tWhere 'constant' is a vector of indices of non-repeated data and\n")
+    cat("\t'repeated' is a vector of indices of the repeated measures data.\n")
+  }
+
+binary_cols <- dat %>%
+  select(starts_with("Binary")) %>%
+  colnames()
+
+# Now call the make.rm function and create the first df
+binary.rm <- make.rm(
+  constant = c("ResponseId", "age", "gender_binary", "education_num", "income"),
+  repeated = binary_cols,
+  data = dat
+)
+
+# rename repdat column
+binary.rm <- binary.rm %>%
+  rename(binary_choice = "repdat")
+
+binary.rm$bet_number[binary.rm$contrasts == "T1"] <- "Bet1"
+binary.rm$bet_number[binary.rm$contrasts == "T2"] <- "Bet2"
+binary.rm$bet_number[binary.rm$contrasts == "T3"] <- "Bet3"
+binary.rm$bet_number[binary.rm$contrasts == "T4"] <- "Bet4"
+binary.rm$bet_number[binary.rm$contrasts == "T5"] <- "Bet5"
+
+binary.rm$Chose_P_Bet <- ifelse(binary.rm$binary_choice == 2, 1, 0)
+
+#bet 1 , P_bet amt = 5.72, P_bet prob = 0.49; S_bet amt = 12.17, S_bet prob = 0.23
+#bet 2 , P_bet amt = 3.64, P_bet prob = 0.77; S_bet amt = 11.67, S_bet prob = 0.24
+#bet 3 , P_bet amt = 2.95, P_bet prob = 0.95; S_bet amt = 3.38, S_bet prob = 0.93
+#bet 4 , P_bet amt = 4.44, P_bet prob = 0.63; S_bet amt = 5.09, S_bet prob = 0.55
+#bet 5 , P_bet amt = 4.59, P_bet prob = 0.61; S_bet amt = 14.74, S_bet prob = 0.19
+
+# Lookup table of raw bet attributes
+bet_info <- tribble(
+  ~bet_number, ~P_amt, ~P_prob, ~S_amt, ~S_prob,
+  "Bet1", 5.72, 0.49, 12.17, 0.23,
+  "Bet2", 3.64, 0.77, 11.67, 0.24,
+  "Bet3", 2.95, 0.95,  3.38, 0.93,
+  "Bet4", 4.44, 0.63,  5.09, 0.55,
+  "Bet5", 4.59, 0.61, 14.74, 0.19
+)
+
+# Join to binary data and keep all raw + derived variables
+binary.rm <- binary.rm %>%
+  left_join(bet_info, by = "bet_number") %>%
+  mutate(
+    P_EV      = P_amt * P_prob,
+    S_EV      = S_amt * S_prob,
+    EV_diff   = P_EV - S_EV,           # difference in expected value
+    prob_diff = P_prob - S_prob,
+    amt_diff  = P_amt  - S_amt
+  ) %>%
+  relocate(ResponseId, bet_number, contrasts, binary_choice, Chose_P_Bet,
+           P_amt, P_prob, S_amt, S_prob, P_EV, S_EV, EV_diff, prob_diff, amt_diff)%>%
+  mutate(Chose_P_Bet=as.factor(Chose_P_Bet))%>%
+  left_join(dat%>%select(riskPref,ResponseId),by="ResponseId")%>%
+  mutate(prob_diff.z=scale(prob_diff),
+         amt_diff.z=scale(amt_diff),
+         P_amt.z=scale(P_amt),
+         P_prob.z=scale(P_prob),
+         S_amt.z=scale(S_amt),
+         S_prob.z=scale(S_prob),
+         riskPref.z=scale(riskPref))
+
+```
+
+# Binary Choices
+
+## Descriptives
+
+### Page Response Times
+
+```{r}
+# each extract a dataset for each task and then do the psych mean thing
+
+summarize_task <- function(data, column_name, task_name) {
+  data %>%
+    summarise(
+      Task = task_name,
+      Mean_t = mean(.data[[column_name]], na.rm = TRUE),
+      Median_t = median(.data[[column_name]], na.rm = TRUE),
+      SD = sd(.data[[column_name]], na.rm = TRUE),
+      Min = min(.data[[column_name]], na.rm = TRUE),
+      Max = max(.data[[column_name]], na.rm = TRUE),
+      N = sum(!is.na(.data[[column_name]]))
+    )
+}
+
+# Apply the function to each dataset
+
+
+summary_1ST <- summarize_task(dat, "t_Binary1_Page.Submit", "1ST Choice")
+summary_2ND <- summarize_task(dat, "t_Binary2_Page.Submit", "2ND Choice")
+summary_3RD <- summarize_task(dat, "t_Binary3_Page.Submit",  "3RD Choice")
+summary_4TH <- summarize_task(dat, "t_Binary4_Page.Submit", "4TH Choice")
+summary_5TH <- summarize_task(dat, "t_Binary5_Page.Submit", "5TH Choice")
+
+
+# Combine all summaries into one table
+all_summaries <- bind_rows(summary_1ST,summary_2ND, summary_3RD, summary_4TH,summary_5TH )
+
+
+all_summaries
+
+
+```
+
+### Choice
+
+  * **_Reminder:_** Participants completed five binary choices between bets with roughly identical expected values.
+  * We seem to see a good amount of variation in people's preferences in the binary choice task (and significant spread within each bet), suggesting that the data is equipped with the variability to help distinguish between models when used for prediction (i.e., the prediction task is not “too easy,” as would be the case if everyone consistently chose either the P-bet or the S-bet).
+
+```{r}
+
+# Create a summary table
+print("Choice of P/$ bet across 5 binary trials:")
+summary_table <- binary.rm %>%
+  group_by(bet_number, binary_choice) %>%
+  dplyr::summarise(count = n()) %>%
+  mutate(
+    choice_label = case_when(
+      binary_choice == 1 ~ "$-Bet",
+      binary_choice == 2 ~ "P-Bet",
+      TRUE ~ "Other"
+    )
+  ) %>%
+  select(bet_number, choice_label, count) %>%
+  pivot_wider(names_from = choice_label, values_from = count, values_fill = 0)
+
+# Print the result
+print(summary_table)
+
+# ---- Summarize per participant ----
+pbet_counts <- binary.rm %>%
+  group_by(ResponseId) %>%
+  summarise(
+    n_chose_P = sum(Chose_P_Bet == 1, na.rm = TRUE)
+  )
+
+# ---- Compute summary stats ----
+mean_p <- mean(pbet_counts$n_chose_P, na.rm = TRUE)
+median_p <- median(pbet_counts$n_chose_P, na.rm = TRUE)
+
+# ---- Combined violin + jitter plot ----
+ggplot(pbet_counts, aes(x = "", y = n_chose_P)) +
+  geom_violin(fill = "#ABD9E9", color = "#2C7BB6", width = 0.5, alpha = 0.6) +
+  geom_jitter(width = 0.1, alpha = 0.6, color = "black", size = 2) +
+  geom_hline(yintercept = mean_p, color = "#D7191C", linetype = "dashed", size = 1) +
+  geom_hline(yintercept = median_p, color = "#FDAE61", linetype = "dotdash", size = 1) +
+  annotate("text", x = 1.25, y = mean_p + 0.15,
+           label = sprintf("Mean = %.2f", mean_p), color = "#D7191C", hjust = 0) +
+  annotate("text", x = 1.25, y = median_p - 0.15,
+           label = sprintf("Median = %.2f", median_p), color = "#FDAE61", hjust = 0) +
+  scale_y_continuous(limits = c(0, 5), breaks = 0:5) +
+  labs(
+    title = "Distribution of P-Bet Choices",
+    subtitle = "Each dot = participant (182 Total)",
+    x = NULL,
+    y = "Count of P-Bet Choices (out of 5)"
+  ) +
+  theme_minimal(base_size = 14) +
+  theme(
+    axis.text.x = element_blank(),
+    axis.ticks.x = element_blank()
+  )
+```
+ 
+## Test Model Specifications
+  * Models are trained on a subset of the data and tested on held-out observations. 
+    * To find out how we will approach this modeling task, I estimated a set of seven mixed-effects logistic regression models predicting binary choice. The models varied in whether the predictors included (1) the amount and probability of each bet (four predictors total), (2) the difference in amount and probability between the two bets, or (3) both sets of predictors, each with or without random slopes for participants. All models were fit using the full dataset.
+      * For readability, the output table below displays only three representative models: the attribute model (M2), the difference model (M4), and the combined model (M7). AIC and BIC statistics are reported for all seven models below. M2 achieves very strong fit and the best AIC, M7 yields the best fit, and M4 achieves relatively strong fit and the best BIC. M7, however, has seven predictors and is relatively complex. We focus on the most parsimonious difference-based specification (M4) below.
+    * **_Note_**EV was excluded as a predictor since all bets had comparable expected values. A random bet effect was also dropped because it explained no variance and caused singularity, likely because bet-level characteristics were already accounted for by the fixed-effect predictors.
+  
+```{r}
+binary.rm.predict<-binary.rm%>%
+  left_join(master_df.predict%>%
+  arrange(ResponseId)%>%
+  filter(!duplicated(ResponseId))%>%
+  select(ResponseId,slope_distance.amt,slope_distance.prob,slope_final_rank.amt,slope_final_rank.prob),by="ResponseId")
+binary.unique <- binary.rm.predict%>%
+  filter(!duplicated(bet_number))
+
+# Compute correlations
+cor_P <- cor(binary.unique$P_amt, binary.unique$P_prob, use = "complete.obs")
+cor_S <- cor(binary.unique$S_amt, binary.unique$S_prob, use = "complete.obs")
+
+# Print with clear text
+cat("=== Correlation Between Amount and Probability for S- and P-bets (5 data points for each)  ===\n")
+cat(sprintf("P-bets: r = %.3f\n", cor_P))
+cat(sprintf("S-bets: r = %.3f\n", cor_S))
+cat("=== Note the high correlations===\n")
+```
+
+```{r}
+
+
+vars_needed <- c(
+  "Chose_P_Bet",           # DV
+  "amt_diff.z", "prob_diff.z",   # core differences
+  "slope_final_rank.amt", "slope_final_rank.prob",   # ranking slopes
+  "slope_distance.amt", "slope_distance.prob",       # distance slopes
+  "ResponseId"             # random effect grouping variable
+)
+
+# -------------------------------------------------------
+# Filter rows with complete data across these variables
+# -------------------------------------------------------
+binary.rm.predict <- binary.rm.predict %>%
+  dplyr::filter(if_all(all_of(vars_needed), ~ !is.na(.)))
+
+
+M1<-glmer(Chose_P_Bet~P_amt.z+P_prob.z+S_amt.z+S_prob.z+(1|ResponseId),binary.rm.predict,family=binomial)
+M2<-glmer(Chose_P_Bet~P_amt.z+P_prob.z+S_amt.z+S_prob.z+(P_amt.z+P_prob.z+S_amt.z+S_prob.z|ResponseId),binary.rm.predict,family=binomial)
+M3<-glmer(Chose_P_Bet~amt_diff.z+prob_diff.z+(1|ResponseId),binary.rm.predict,family=binomial)
+M4<-glmer(Chose_P_Bet~amt_diff.z+prob_diff.z+(amt_diff.z+prob_diff.z|ResponseId),binary.rm.predict,family=binomial)
+M5<-glmer(Chose_P_Bet~amt_diff.z+prob_diff.z+P_amt.z+P_prob.z+S_amt.z+S_prob.z+(1|ResponseId),binary.rm.predict,family=binomial)
+M6<-glmer(Chose_P_Bet~amt_diff.z+prob_diff.z+P_amt.z+P_prob.z+S_amt.z+S_prob.z+(amt_diff.z+prob_diff.z|ResponseId),binary.rm.predict,family=binomial)
+M7<-glmer(Chose_P_Bet~amt_diff.z+prob_diff.z+P_amt.z+P_prob.z+S_amt.z+S_prob.z+(P_amt.z+P_prob.z+S_amt.z+S_prob.z|ResponseId),binary.rm.predict,family=binomial)
+
+tab_model(
+  M2, M4,M7,
+  dv.labels = c(
+    "M2: Raw attributes (P_amt.z, P_prob.z, S_amt.z, S_prob.z) by-participant slopes for each",
+    "M4: Differences (amt_diff.z, prob_diff.z) + by-participant slopes for diffs",
+    "M7: Combined model (differences + raw attributes, by-participant slopes for raw attributes)"
+  ),
+  transform = NULL,
+  title = "Binary-choice models (showing two key specifications)"
+)
+```
+
+
+```{r}
+cat("\n--- Note ---\n",
+"Seven mixed-effects logistic models were estimated to predict binary bet choices.\n",
+"M1: Raw attributes (P_amt.z, P_prob, S_amt.z, S_prob) with a participant intercept;\n",
+"M2: Raw attributes with by-participant slopes for all raw attributes;\n",
+"M3: Difference scores (amt_diff.z, prob_diff.z) with a participant intercept;\n",
+"M4: Difference scores with by-participant slopes for the diffs;\n",
+"M5: Differences + raw attributes with a participant intercept;\n",
+"M6: Differences + raw attributes with by-participant slopes for the diffs;\n",
+"M7: Differences + raw attributes with by-participant slopes for the raw attributes.\n\n",
+"Note: A fully maximal random-effects structure (including all predictors as random slopes) could not be estimated due to limited degrees of freedom.")
+# Combine all models into a list
+models <- list(M1, M2, M3, M4, M5, M6, M7)
+model_names <- paste0("M", seq_along(models))
+
+# Extract AIC and BIC
+aic_values <- sapply(models, AIC)
+bic_values <- sapply(models, BIC)
+
+# Combine into a summary data frame
+ic_table <- data.frame(
+  Model = model_names,
+  AIC = aic_values,
+  BIC = bic_values
+)
+
+ic_table_bic <- ic_table[order(ic_table$BIC), ]
+cat("\n=== Models Ordered by BIC (best → worst) ===\n")
+print(ic_table_bic, row.names = FALSE)
+
+```
+* **Visualize the random slopes**
+
+```{r fig.width=16, fig.height=13}
+
+# ---- helper: get participant-specific coefficients (fixed + random) from glmer ----
+get_participant_effects_glmer <- function(model, id_var = "ResponseId") {
+  re_list <- lme4::ranef(model)
+  if (!(id_var %in% names(re_list))) {
+    stop(sprintf("'%s' not found in ranef(model). Have you included random effects by %s?", id_var, id_var))
+  }
+  re_df <- as.data.frame(re_list[[id_var]])
+  re_df[[id_var]] <- rownames(re_list[[id_var]])
+
+  fe_beta <- lme4::fixef(model)
+
+  # Ensure a column exists for every fixed effect, then add fixed effect to RE to get participant-specific coef
+  for (nm in names(fe_beta)) {
+    if (!nm %in% names(re_df)) re_df[[nm]] <- 0
+    re_df[[nm]] <- re_df[[nm]] + unname(fe_beta[[nm]])
+  }
+  re_df
+}
+
+# ---- extract for your three models ----
+re_M2 <- get_participant_effects_glmer(M2) %>% mutate(model = "M2: Raw attrs (slopes)")
+re_M4 <- get_participant_effects_glmer(M4) %>% mutate(model = "M4: Diffs (slopes)")
+re_M7 <- get_participant_effects_glmer(M7) %>% mutate(model = "M7: Combined (raw-slopes)")
+
+# ---- combine and tidy ----
+re_all <- bind_rows(re_M2, re_M4, re_M7)
+
+# Keep only columns we care about: participant id, model, intercept and any slopes present
+keep_cols <- c("ResponseId", "model",
+               "(Intercept)",
+               intersect(c("P_amt.z","P_prob.z","S_amt.z","S_prob.z","amt_diff.z","prob_diff.z"),
+                         names(re_all)))
+re_all <- re_all %>% select(any_of(keep_cols))
+
+# Long form
+re_long <- re_all %>%
+  pivot_longer(
+    cols = -c(ResponseId, model),
+    names_to = "parameter",
+    values_to = "coefficient"
+  )
+
+# Pretty labels
+param_map <- c(
+  "(Intercept)" = "(Intercept)",
+  "P_amt.z"     = "P amt (z)",
+  "P_prob.z"      = "P prob (z)",
+  "S_amt.z"     = "S amt (z)",
+  "S_prob.z"      = "S prob (z)",
+  "amt_diff.z"  = "Δ amount (z)",
+  "prob_diff.z" = "Δ probability (z)"
+)
+re_long <- re_long %>%
+  mutate(parameter = dplyr::recode(parameter, !!!param_map))
+
+# Ordering (put intercept first, then diffs, then raw)
+param_levels <- c("(Intercept)", "Δ amount (z)", "Δ probability (z)",
+                  "P amt (z)", "P prob (z)", "S amt (z)", "S prob (z)")
+re_long$parameter <- factor(re_long$parameter,
+                            levels = intersect(param_levels, unique(re_long$parameter)))
+
+# Colors (optional)
+param_colors <- c(
+  "(Intercept)"    = "grey60",
+  "Δ amount (z)"   = "#1b9e77",
+  "Δ probability (z)" = "#d95f02",
+  "P amt (z)"      = "#7570b3",
+  "P prob (z)"         = "#e7298a",
+  "S amt (z)"      = "#66a61e",
+  "S prob (z)"         = "#e6ab02"
+)
+
+# ---- plot: histograms of participant-specific coefficients (log-odds scale) ----
+ggplot(re_long, aes(x = coefficient, fill = parameter)) +
+  geom_histogram(bins = 30, color = "white", alpha = 0.9) +
+  facet_grid(parameter ~ model, scales = "free_x") +
+  scale_fill_manual(values = param_colors, guide = "none") +
+  geom_vline(xintercept = 0, linetype = "dashed", linewidth = 0.5) +
+  theme_minimal(base_size = 12) +
+  theme(
+    panel.border = element_rect(color = "black", fill = NA, linewidth = 0.4),
+    strip.text = element_text(face = "bold"),
+    panel.spacing.y = unit(6, "pt")
+  ) +
+  labs(
+    title = "Participant-specific coefficients (fixed + random) by model",
+    subtitle = "GLMM log-odds scale; dashed line = 0",
+    x = "Coefficient",
+    y = "Count"
+  )
+
+```
+
+## Prediction Task 
+
+* Below, I build a series of models based on the specifications of M4. I compare five models: (M1) a baseline model using only the binary choice information, (M2) a model that additionally includes the final response random slopes estimated from the first ranking task, (M3) a model that includes the distance-based slopes, (M4) a combined model that includes both sets of slopes, and (M5) a model that adds the risk-preference measure collected at the end of the study to (M1). M5 model primarily serves as an exploratory benchmark.
+
+* I initially trained the models using all participants’ data while leaving out one trial per participant for testing. However, this approach was not ideal, as all models showed very similar performance. In retrospect, this makes sense because feeding each participant’s data into the model likely revealed too much information—making the test artificially “easy” and masking any potential advantage from the ranking-derived predictors.
+
+* I therefore switched to a participant-level split, training on 80% of participants and testing on the remaining 20%. This setup better evaluates how well the models generalize to new participants rather than new trials from the same individuals.
+
+### M2
+  * I am concerned about the large number of predictors here. To be discuss if we want to run this.
+  * We could run: 
+    * M2: Chose_P_Bet ~ slope_final_rank.amt **interacted with** P_amt.z + slope_final_rank.prob **interacted with** P_prob.z+slope_final_rank.amt **interacted with** S_amt.z+slope_final_rank.prob*S_prob.z +    (P_amt.z+P_prob.z+S_amt.z+S_prob.z| ResponseId)
+
+```{r}
+# 
+# M1 <- glmer(
+#   Chose_P_Bet ~ P_amt.z+P_prob.z+S_amt.z+S_prob.z +
+#     (P_amt.z+P_prob.z+S_amt.z+S_prob.z| ResponseId) ,
+#   data = binary.rm.predict, family = binomial,
+#   control = glmerControl(optimizer = "bobyqa")
+# )
+# 
+# M2 <- glmer(
+#   Chose_P_Bet ~ slope_final_rank.amt*P_amt.z+slope_final_rank.prob*P_prob.z+slope_final_rank.amt*S_amt.z+slope_final_rank.prob*S_prob.z +
+#     (P_amt.z+P_prob.z+S_amt.z+S_prob.z| ResponseId),
+#   data = binary.rm.predict, family = binomial,
+#   control = glmerControl(optimizer = "bobyqa")
+# )
+# 
+# M3 <- glmer(
+#   Chose_P_Bet ~ slope_distance.amt* P_amt.z+slope_distance.prob*P_prob.z+slope_distance.amt*S_amt.z+slope_distance.prob*S_prob.z +
+#     (P_amt.z+P_prob.z+S_amt.z+S_prob.z| ResponseId) ,
+#   data = binary.rm.predict, family = binomial,
+#   control = glmerControl(optimizer = "bobyqa")
+# )
+# 
+# M4 <- glmer(
+#   Chose_P_Bet ~ slope_distance.amt* P_amt.z+slope_distance.prob*P_prob.z+slope_distance.amt*S_amt.z+slope_distance.prob*S_prob.z+ slope_final_rank.amt*P_amt.z+slope_final_rank.prob*P_prob.z+slope_final_rank.amt*S_amt.z+slope_final_rank.prob*S_prob.z+
+#     (P_amt.z+P_prob.z+S_amt.z+S_prob.z| ResponseId) ,
+#   data = binary.rm.predict, family = binomial,
+#   control = glmerControl(optimizer = "bobyqa")
+# )
+# 
+# M5 <- glmer(
+#   Chose_P_Bet ~ riskPref.z*P_amt.z+riskPref.z*P_prob.z+riskPref.z*S_amt.z+riskPref.z*S_prob.z +
+#     (P_amt.z+P_prob.z+S_amt.z+S_prob.z| ResponseId) ,
+#   data = binary.rm.predict, family = binomial,
+#   control = glmerControl(optimizer = "bobyqa")
+# )
+# 
+# # ===============================================================
+# # 2) Tabulate model summary
+# # ===============================================================
+# tab_model(
+#   M1, M2, M3, M4, M5,
+#   transform = NULL,
+#   title = "Full-sample model comparison (binary choice task)",
+#   dv.labels = c(
+#     "M1: Amt/Prob only",
+#     "M2: Amt/Prob × Final-rank slopes",
+#     "M3: Amt/Prob × Drag-distance slopes",
+#     "M4: Amt/Prob × (Final-rank + Drag-distance slopes)",
+#     "M5: Amt/Prob × Risk preference"
+#   )
+# )
+```
+
+```{r}
+
+# models <- list(M1 = M1, M2 = M2, M3 = M3, M4 = M4, M5 = M5)
+# 
+# aic_values <- sapply(models, AIC)
+# bic_values <- sapply(models, BIC)
+# 
+# ic_table <- data.frame(
+#   Model = names(models),
+#   AIC = aic_values,
+#   BIC = bic_values
+# )
+# 
+# ic_table_sorted <- ic_table %>%
+#   arrange(AIC) %>%
+#   mutate(rank_AIC = rank(AIC, ties.method = "first"),
+#          rank_BIC = rank(BIC, ties.method = "first"))
+# 
+# cat("=== Model Comparison (Lower AIC/BIC = Better Fit) ===\n")
+# print(ic_table_sorted, row.names = FALSE)
+# 
+# best_model <- ic_table_sorted$Model[1]
+# cat(sprintf("\nBest model by AIC: %s (AIC = %.2f, BIC = %.2f)\n",
+#             best_model, ic_table_sorted$AIC[1], ic_table_sorted$BIC[1]))
+# summary(M5)
+```
+
+### M4
+  * M1: Choice ~ Differences (amt_diff.z, prob_diff.z) + by-participant slopes for diffs
+  * M2: Differences (amt_diff.z, prob_diff.z) * **slopes estimated from final-rank responses** + by-participant slopes for differences
+  * M3: Differences (amt_diff.z, prob_diff.z) * **slopes estimated from drag distance** + by-participant slopes for differences
+  * M4: Differences (amt_diff.z, prob_diff.z) × **slopes estimated from both final-rank and drag distance tasks (four interaction terms total)** + by-participant slopes for differences
+  * M5: Differences (amt_diff.z, prob_diff.z) × risk-preference scores + by-participant slopes for differences
+  * **Metric:** We focus on accuracy (% of choices currently predicted) as the key evaluation metric, using both paired t-test and Wilcoxon signed-rank test.
+  * **Robustness note:** Results are robust to removing the bet random intercept or the participant random intercepts. We should expect this — when predicting choices for unseen respondents, the model effectively relies only on the average fixed effects.
+  
+#### Training on full dataset
+
+```{r}
+ctrl_strong <- glmerControl(optimizer = "bobyqa", calc.derivs = TRUE,
+                            optCtrl = list(maxfun = 2e5))
+M1 <- glmer(
+  Chose_P_Bet ~ amt_diff.z + prob_diff.z +
+    ( amt_diff.z + prob_diff.z | ResponseId) ,
+  data = binary.rm.predict, family = binomial,
+  control = ctrl_strong
+)
+
+M2 <- glmer(
+  Chose_P_Bet ~ amt_diff.z * slope_final_rank.amt +
+    prob_diff.z * slope_final_rank.prob +
+    (amt_diff.z + prob_diff.z | ResponseId) ,
+  data = binary.rm.predict, family = binomial,
+  control = ctrl_strong
+)
+
+M3 <- glmer(
+  Chose_P_Bet ~ amt_diff.z * slope_distance.amt +
+    prob_diff.z * slope_distance.prob +
+    (amt_diff.z + prob_diff.z  | ResponseId) ,
+  data = binary.rm.predict, family = binomial,
+  control = ctrl_strong
+)
+
+M4 <- glmer(
+  Chose_P_Bet ~ amt_diff.z * slope_final_rank.amt +
+    prob_diff.z * slope_final_rank.prob +
+    amt_diff.z * slope_distance.amt + prob_diff.z * slope_distance.prob +
+    (amt_diff.z + prob_diff.z | ResponseId),
+  data = binary.rm.predict, family = binomial,
+  control = ctrl_strong
+)
+
+M5 <- glmer(
+  Chose_P_Bet ~ amt_diff.z * riskPref.z +
+    prob_diff.z * riskPref.z +
+    (amt_diff.z + prob_diff.z  | ResponseId) ,
+  data = binary.rm.predict, family = binomial,
+  control = ctrl_strong
+)
+
+summary(M1)
+# ===============================================================
+# 2) Tabulate model summary
+# ===============================================================
+tab_model(
+  M1, M2, M3, M4, M5,
+  transform = NULL,
+  title = "Full-sample model comparison (binary choice task)",
+  dv.labels = c(
+    "M1: Differences only",
+    "M2: Differences × Final-rank slopes",
+    "M3: Differences × Drag-distance slopes",
+    "M4: Differences × (Final-rank + Drag-distance slopes)",
+    "M5: Differences × Risk preference"
+  )
+)
+
+
+```
+
+
+```{r}
+models <- list(M1 = M1, M2 = M2, M3 = M3, M4 = M4, M5 = M5)
+
+aic_values <- sapply(models, AIC)
+bic_values <- sapply(models, BIC)
+
+ic_table <- data.frame(
+  Model = names(models),
+  AIC = aic_values,
+  BIC = bic_values
+)
+
+ic_table_sorted <- ic_table %>%
+  arrange(AIC) %>%
+  mutate(rank_AIC = rank(AIC, ties.method = "first"),
+         rank_BIC = rank(BIC, ties.method = "first"))
+
+cat("=== Model Comparison (Lower AIC/BIC = Better Fit) ===\n")
+print(ic_table_sorted, row.names = FALSE)
+
+best_model <- ic_table_sorted$Model[1]
+cat(sprintf("\nBest model by AIC: %s (AIC = %.2f, BIC = %.2f)\n",
+            best_model, ic_table_sorted$AIC[1], ic_table_sorted$BIC[1]))
+```
+
+```{r fig.width=16, fig.height=13}
+# ===============================================================
+# 3) Extract participant-level random slopes
+# ===============================================================
+extract_re <- function(model, id_var = "ResponseId", label) {
+  re <- ranef(model)[[id_var]] %>%
+    tibble::rownames_to_column(id_var) %>%
+    mutate(model = label)
+  re
+}
+
+re_all <- bind_rows(
+  extract_re(M1, label = "M1: Diff-only"),
+  extract_re(M2, label = "M2: +Final-rank"),
+  extract_re(M3, label = "M3: +Distance"),
+  extract_re(M4, label = "M4: +Both"),
+  extract_re(M5, label = "M5: +RiskPref")
+)
+
+re_long <- re_all %>%
+  pivot_longer(cols = -c(ResponseId, model),
+               names_to = "parameter",
+               values_to = "coefficient") %>%
+  filter(parameter %in% c("amt_diff.z", "prob_diff.z")) %>%
+  mutate(parameter = recode(parameter,
+                            "amt_diff.z" = "Amount difference",
+                            "prob_diff.z" = "Probability difference"))
+
+# ===============================================================
+# 4) Plot participant random slopes
+# ===============================================================
+ggplot(re_long, aes(x = coefficient, fill = parameter)) +
+  geom_histogram(alpha = 0.6, bins = 25, color = "white") +
+  geom_vline(xintercept = 0, linetype = "dashed", color = "gray50") +
+  facet_grid(parameter ~ model, scales = "free_x") +
+  scale_fill_manual(values = c("Amount difference" = "#56B4E9",
+                               "Probability difference" = "#E69F00")) +
+  labs(
+    title = "Participant-level random slopes across models",
+    x = "Random slope estimate",
+    y = "Count"
+  ) +
+  theme_minimal(base_size = 13) +
+  theme(
+    panel.border = element_rect(color = "black", fill = NA, linewidth = 0.5),
+    strip.text = element_text(face = "bold", size = 11)
+  )
+```
+
+
+#### Deploy and test
+
+  * We train on 80% of participants and test on the held-out 20%. For each test trial, the model outputs a probability (0–1) of choosing the P-bet; we threshold at 0.5 to produce a predicted class (1/0) and then compute accuracy against the observed choice. We repeat the same process 20 times and test if the model with DROPT process data performs better.
+
+```{r}
+### --- Cross-Validation of Binary-Choice Models (Accuracy Focus) ---
+
+set.seed(123)
+
+# ===============================================================
+# 2) Define Models (with by-participant slopes + bet RE)
+# ===============================================================
+model_fns <- list(
+  M1 = function(df) glmer(
+    Chose_P_Bet ~ amt_diff.z + prob_diff.z +
+      (1| ResponseId)+(1|bet_number) ,
+    data = df, family = binomial, control = glmerControl(optimizer = "bobyqa")
+  ),
+  M2 = function(df) glmer(
+    Chose_P_Bet ~ amt_diff.z * slope_final_rank.amt +
+      prob_diff.z * slope_final_rank.prob +
+      (1| ResponseId)+(1|bet_number) ,
+    data = df, family = binomial, control = glmerControl(optimizer = "bobyqa")
+  ),
+  M3 = function(df) glmer(
+    Chose_P_Bet ~ amt_diff.z * slope_distance.amt +
+      prob_diff.z * slope_distance.prob +
+      (1| ResponseId)+(1|bet_number) ,
+    data = df, family = binomial, control = glmerControl(optimizer = "bobyqa")
+  ),
+  M4 = function(df) glmer(
+    Chose_P_Bet ~ amt_diff.z * slope_final_rank.amt +
+      prob_diff.z * slope_final_rank.prob +
+      amt_diff.z * slope_distance.amt + prob_diff.z * slope_distance.prob +
+      (1| ResponseId)+(1|bet_number) ,
+    data = df, family = binomial, control = glmerControl(optimizer = "bobyqa")
+  ),
+  M5 = function(df) glmer(
+    Chose_P_Bet ~ amt_diff.z * riskPref +
+      prob_diff.z * riskPref +
+      (1| ResponseId)+(1|bet_number) ,
+    data = df, family = binomial, control = glmerControl(optimizer = "bobyqa")
+  )
+)
+
+# ===============================================================
+# 3) One CV iteration (80/20 participant split)
+# ===============================================================
+participant_CV_once <- function(data, model_fns, test_frac = 0.2) {
+  ids <- unique(data$ResponseId)
+  test_ids  <- sample(ids, size = max(1, round(length(ids) * test_frac)))
+  train_ids <- setdiff(ids, test_ids)
+
+  train_rows <- filter(data, ResponseId %in% train_ids)
+  test_rows  <- filter(data, ResponseId %in% test_ids)
+
+  fitted_models <- map(model_fns, ~ .x(train_rows))
+  pred_probs <- map_dfc(fitted_models, function(mod) {
+    predict(mod, newdata = test_rows, type = "response",
+            re.form = ~ (1|bet_number), allow.new.levels = TRUE)
+  })
+  names(pred_probs) <- names(model_fns)
+
+  pred_class <- as.data.frame(lapply(pred_probs, \(p) as.numeric(p > 0.5)))
+  y <- test_rows$Chose_P_Bet
+
+  tibble(model = names(model_fns),
+         accuracy = map_dbl(pred_class, \(x) mean(x == y, na.rm = TRUE)))
+}
+
+# ===============================================================
+# 4) Run multiple iterations and summarize
+# ===============================================================
+n_iter <- 50
+cv_results <- map_dfr(seq_len(n_iter),
+  ~ participant_CV_once(binary.rm.predict, model_fns, test_frac = 0.2),
+  .id = "iter"
+)
+
+bundle <- readRDS("./saved data and model/participantCV_bundle.rds")
+
+cv_results <- bundle$cv_results
+cv_summary <- bundle$cv_summary
+acc_wide   <- bundle$acc_wide
+t_res      <- bundle$t_res
+w_res      <- bundle$w_res
+cv_plot    <- bundle$cv_plot
+
+
+cv_summary <- cv_results %>%
+  group_by(model) %>%
+  summarise(
+    acc_mean = mean(accuracy),
+    acc_sd   = sd(accuracy),
+    .groups = "drop"
+  ) %>%
+  arrange(desc(acc_mean))
+
+cat("=== Cross-validated Accuracy Summary (10 random 80/20 splits) ===\n")
+print(cv_summary, n = Inf)
+
+# ===============================================================
+# 5) Significance test: M3 vs M2 (paired across 10 iterations)
+# ===============================================================
+acc_wide <- cv_results %>%
+  select(iter, model, accuracy) %>%
+  pivot_wider(names_from = model, values_from = accuracy)
+
+# --- Difference in accuracy between M4 and M2 ---
+acc_diff <- acc_wide$M4 - acc_wide$M2
+
+# --- Paired t-test ---
+t_res <- t.test(acc_wide$M4, acc_wide$M2, paired = TRUE)
+
+# --- Wilcoxon signed-rank test (nonparametric alternative) ---
+w_res <- suppressWarnings(wilcox.test(acc_wide$M4, acc_wide$M2,
+                                      paired = TRUE, exact = FALSE))
+# --- Nicely formatted output ---
+cat("\n=== M4 vs M2 (Accuracy Comparison) ===\n")
+cat(sprintf("Mean diff = %.4f | t(%.0f)=%.2f, p=%.3f  | n=%d\n",
+            mean(acc_diff, na.rm = TRUE),
+            t_res$parameter, t_res$statistic, t_res$p.value, length(na.omit(acc_diff))))
+
+cat(sprintf("Wilcoxon signed-rank test: W = %.0f, p = %.3f\n",
+            w_res$statistic, w_res$p.value))
+
+
+# --- Paired t-test ---
+t_res <- t.test(acc_wide$M5, acc_wide$M1, paired = TRUE)
+
+# --- Wilcoxon signed-rank test (nonparametric alternative) ---
+w_res <- suppressWarnings(wilcox.test(acc_wide$M5, acc_wide$M1,
+                                      paired = TRUE, exact = FALSE))
+# --- Nicely formatted output ---
+cat("\n=== M1 vs M5 (Accuracy Comparison) ===\n")
+cat(sprintf("Mean diff = %.4f | t(%.0f)=%.2f, p=%.3f  | n=%d\n",
+            mean(acc_diff, na.rm = TRUE),
+            t_res$parameter, t_res$statistic, t_res$p.value, length(na.omit(acc_diff))))
+
+cat(sprintf("Wilcoxon signed-rank test: W = %.0f, p = %.3f\n",
+            w_res$statistic, w_res$p.value))
+
+# ===============================================================
+# 6) Visualization
+# ===============================================================
+cv_plot <- ggplot(cv_results, aes(x = model, y = accuracy, fill = model)) +
+  geom_violin(trim = FALSE, alpha = 0.6) +
+  geom_jitter(width = 0.15, size = 1.5, alpha = 0.6) +
+  stat_summary(fun = mean, geom = "point", color = "black", size = 3, shape = 18) +
+  stat_summary(fun = median, geom = "point", color = "darkred", size = 2, shape = 16) +
+  theme_minimal(base_size = 13) +
+  labs(
+    title = "Model Accuracy Across 20 Random 80/20 Participant Splits",
+    x = "Model",
+    y = "Accuracy (Proportion Correct)"
+  ) +
+  scale_fill_brewer(palette = "Set2")
+cv_plot
+# ---------- Save to .RDS (nice for versioning) ----------
+# saveRDS(list(
+#   cv_results = cv_results,
+#   cv_summary = cv_summary,
+#   acc_wide   = acc_wide,
+#   t_res      = t_res,
+#   w_res      = w_res,
+#   cv_plot    = cv_plot
+#   # , test_ids_list = test_ids_list   # include if you generated it
+# ), file = "./saved data and model/participantCV_bundle.rds")
+
+```
+
+
+```{r}
+# library(lme4)
+# library(dplyr)
+# 
+# # Stronger optimizer control
+# ctrl_strong <- glmerControl(
+#   optimizer = "bobyqa",
+#   calc.derivs = TRUE,
+#   optCtrl = list(maxfun = 2e5)
+# )
+# 
+# # Split participants (80/20)
+# set.seed(123)
+# ids <- unique(binary.rm.predict$ResponseId)
+# test_ids  <- sample(ids, size = max(1, round(length(ids) * 0.2)))
+# train_ids <- setdiff(ids, test_ids)
+# 
+# train_rows <- dplyr::filter(binary.rm.predict, ResponseId %in% train_ids)
+# test_rows  <- dplyr::filter(binary.rm.predict, ResponseId %in% test_ids)
+# 
+# # Confirm scaled vars exist
+# stopifnot(all(c("amt_diff.z", "prob_diff.z") %in% names(train_rows)))
+# 
+# # ---- Fit M2 ----
+# M2 <- glmer(
+#   Chose_P_Bet ~ amt_diff.z * slope_final_rank.amt +
+#     prob_diff.z * slope_final_rank.prob +
+#     (amt_diff.z + prob_diff.z | ResponseId),
+#   data = train_rows, family = binomial,
+#   control = ctrl_strong
+# )
+# 
+# # ---- Fit M4 ----
+# M4 <- glmer(
+#   Chose_P_Bet ~ amt_diff.z * slope_final_rank.amt +
+#     prob_diff.z * slope_final_rank.prob +
+#     amt_diff.z * slope_distance.amt +
+#     prob_diff.z * slope_distance.prob +
+#     (amt_diff.z + prob_diff.z | ResponseId),
+#   data = train_rows, family = binomial,
+#   control = ctrl_strong
+# )
+# 
+# # ---- Predict on held-out participants ----
+# p2 <- predict(M2, newdata = test_rows, type = "response", re.form = NA)
+# p4 <- predict(M4, newdata = test_rows, type = "response", re.form = NA)
+# 
+# # ---- Accuracy ----
+# 
+# as.numeric(p2 > 0.5) == test_rows$Chose_P_Bet
+# as.numeric(p4 > 0.5) == test_rows$Chose_P_Bet
+# 
+# acc2 <- mean(as.numeric(p2 > 0.5) == test_rows$Chose_P_Bet, na.rm = TRUE)
+# acc4 <- mean(as.numeric(p4 > 0.5) == test_rows$Chose_P_Bet, na.rm = TRUE)
+# 
+# cat(sprintf("M2 test accuracy: %.3f\n", acc2))
+# cat(sprintf("M4 test accuracy: %.3f\n", acc4))
+# 
+# ```
+# 
+# ```{r}
+# library(dplyr)
+# 
+# # Participant-level flags
+# per_id_flags <- pred_comp %>%
+#   group_by(ResponseId) %>%
+#   summarise(
+#     n_trials          = n(),
+#     acc_M2            = mean(ok_M2, na.rm = TRUE),
+#     acc_M4            = mean(ok_M4, na.rm = TRUE),
+#     any_M2_wrong      = any(ok_M2 == 0, na.rm = TRUE),
+#     any_M4_wrong      = any(ok_M4 == 0, na.rm = TRUE),
+#     any_models_disagree = any(hat_M2 != hat_M4, na.rm = TRUE),     # M2 vs M4 differ on at least one trial
+#     both_wrong_any    = any(ok_M2 == 0 & ok_M4 == 0, na.rm = TRUE), # both models wrong on at least one trial
+#     m4_better         = acc_M4 > acc_M2,
+#     m4_worse          = acc_M4 < acc_M2,
+#     tie               = abs(acc_M4 - acc_M2) < .Machine$double.eps
+#   ) %>%
+#   arrange(desc(m4_better), desc(acc_M4 - acc_M2), ResponseId)
+# 
+# # Quick counts
+# cat("\n== Participant-level flags (counts) ==\n")
+# print(summarise(per_id_flags,
+#   n_participants = dplyr::n(),
+#   any_models_disagree = sum(any_models_disagree),
+#   any_M2_wrong        = sum(any_M2_wrong),
+#   any_M4_wrong        = sum(any_M4_wrong),
+#   both_wrong_any      = sum(both_wrong_any),
+#   m4_better           = sum(m4_better),
+#   m4_worse            = sum(m4_worse),
+#   tie                 = sum(tie)
+# ))
+# 
+# # Helpful ID lists (head for brevity)
+# cat("\nIDs where M2 and M4 disagree on at least one trial:\n")
+# print(head(per_id_flags %>% filter(any_models_disagree) %>% pull(ResponseId), 20))
+# 
+# cat("\nIDs where M4 > M2 (accuracy):\n")
+# print(head(per_id_flags %>% filter(m4_better) %>% arrange(desc(acc_M4 - acc_M2)) %>% pull(ResponseId), 20))
+# 
+# cat("\nIDs where M4 < M2 (accuracy):\n")
+# print(head(per_id_flags %>% filter(m4_worse) %>% arrange(acc_M4 - acc_M2) %>% pull(ResponseId), 20))
+# 
+# cat("\nIDs where both models made at least one error:\n")
+# print(head(per_id_flags %>% filter(both_wrong_any) %>% pull(ResponseId), 20))
+# 
+# # (Optional) rows where models disagree, to inspect context
+# disagree_rows <- pred_comp %>%
+#   filter(hat_M2 != hat_M4) %>%
+#   select(ResponseId, bet_number, y, p_M2, hat_M2, ok_M2, p_M4, hat_M4, ok_M4)
+# 
+# # Save for later use
+# assign("per_id_flags_M2_M4", per_id_flags, envir = .GlobalEnv)
+# assign("disagree_rows_M2_M4", disagree_rows, envir = .GlobalEnv)
+
+```
+
+
+
+### Other Thoughts
+  * Should we also test results using data from the second ranking task to assess generalizability?
+  * To what extent might our conclusions reflect modeling choices rather than genuine behavioral differences? This could be worth addressing as a discussion point.
+  * Curious about how to interpret the improvement in predictive accuracy—why exactly does it occur? What underlying mechanism or process does this suggest?
+  * It may be interesting to test a partial-information scenario (e.g., only the first two drag-and-drop actions) to see how much information is needed for meaningful prediction.
+  * A time-based analysis (e.g., reaction times or temporal dynamics within ranking) could provide an additional behavioral layer.
+  * Overall, this approach seems especially promising for multi-attribute, multi-option environments, where richer behavioral traces may yield more interpretable and predictive models.
+  
+  
+  
+
+## P or $ Lovers Explore 
+
+```{r}
+cv_results <- map_dfr(seq_len(n_iter),
+  ~ participant_CV_once(binary.rm.predict_nonPS.lovers, model_fns, test_frac = 0.2),
+  .id = "iter"
+)
+
+# bundle <- readRDS("./saved data and model/participantCV_bundle.rds")
+
+# cv_results <- bundle$cv_results
+# cv_summary <- bundle$cv_summary
+# acc_wide   <- bundle$acc_wide
+# t_res      <- bundle$t_res
+# w_res      <- bundle$w_res
+# cv_plot    <- bundle$cv_plot
+
+
+cv_summary <- cv_results %>%
+  group_by(model) %>%
+  summarise(
+    acc_mean = mean(accuracy),
+    acc_sd   = sd(accuracy),
+    .groups = "drop"
+  ) %>%
+  arrange(desc(acc_mean))
+
+cat("=== Cross-validated Accuracy Summary (10 random 80/20 splits) ===\n")
+print(cv_summary, n = Inf)
+
+# ===============================================================
+# 5) Significance test: M3 vs M2 (paired across 10 iterations)
+# ===============================================================
+acc_wide <- cv_results %>%
+  select(iter, model, accuracy) %>%
+  pivot_wider(names_from = model, values_from = accuracy)
+
+# --- Difference in accuracy between M4 and M2 ---
+acc_diff <- acc_wide$M4 - acc_wide$M2
+acc_diff_15 <- acc_wide$M5 - acc_wide$M1
+# --- Paired t-test ---
+t_res <- t.test(acc_wide$M4, acc_wide$M2, paired = TRUE)
+
+# --- Wilcoxon signed-rank test (nonparametric alternative) ---
+w_res <- suppressWarnings(wilcox.test(acc_wide$M4, acc_wide$M2,
+                                      paired = TRUE, exact = FALSE))
+# --- Nicely formatted output ---
+cat("\n=== M4 vs M2 (Accuracy Comparison) ===\n")
+cat(sprintf("Mean diff = %.4f | t(%.0f)=%.2f, p=%.3f  | n=%d\n",
+            mean(acc_diff, na.rm = TRUE),
+            t_res$parameter, t_res$statistic, t_res$p.value, length(na.omit(acc_diff))))
+
+cat(sprintf("Wilcoxon signed-rank test: W = %.0f, p = %.3f\n",
+            w_res$statistic, w_res$p.value))
+
+
+# --- Paired t-test ---
+t_res <- t.test(acc_wide$M5, acc_wide$M1, paired = TRUE)
+
+# --- Wilcoxon signed-rank test (nonparametric alternative) ---
+w_res <- suppressWarnings(wilcox.test(acc_wide$M5, acc_wide$M1,
+                                      paired = TRUE, exact = FALSE))
+# --- Nicely formatted output ---
+cat("\n=== M1 vs M5 (Accuracy Comparison) ===\n")
+cat(sprintf("Mean diff = %.4f | t(%.0f)=%.2f, p=%.3f  | n=%d\n",
+            mean(acc_diff_15, na.rm = TRUE),
+            t_res$parameter, t_res$statistic, t_res$p.value, length(na.omit(acc_diff_15))))
+
+cat(sprintf("Wilcoxon signed-rank test: W = %.0f, p = %.3f\n",
+            w_res$statistic, w_res$p.value))
+
+# ===============================================================
+# 6) Visualization
+# ===============================================================
+cv_plot <- ggplot(cv_results, aes(x = model, y = accuracy, fill = model)) +
+  geom_violin(trim = FALSE, alpha = 0.6) +
+  geom_jitter(width = 0.15, size = 1.5, alpha = 0.6) +
+  stat_summary(fun = mean, geom = "point", color = "black", size = 3, shape = 18) +
+  stat_summary(fun = median, geom = "point", color = "darkred", size = 2, shape = 16) +
+  theme_minimal(base_size = 13) +
+  labs(
+    title = "Model Accuracy Across 20 Random 80/20 Participant Splits",
+    x = "Model",
+    y = "Accuracy (Proportion Correct)"
+  ) +
+  scale_fill_brewer(palette = "Set2")
+cv_plot
+```
+
+```{r}
+cv_results <- map_dfr(seq_len(n_iter),
+  ~ participant_CV_once(binary.rm.predict_PS.lovers, model_fns, test_frac = 0.2),
+  .id = "iter"
+)
+
+# bundle <- readRDS("./saved data and model/participantCV_bundle.rds")
+
+# cv_results <- bundle$cv_results
+# cv_summary <- bundle$cv_summary
+# acc_wide   <- bundle$acc_wide
+# t_res      <- bundle$t_res
+# w_res      <- bundle$w_res
+# cv_plot    <- bundle$cv_plot
+
+
+cv_summary <- cv_results %>%
+  group_by(model) %>%
+  summarise(
+    acc_mean = mean(accuracy),
+    acc_sd   = sd(accuracy),
+    .groups = "drop"
+  ) %>%
+  arrange(desc(acc_mean))
+
+cat("=== Cross-validated Accuracy Summary (10 random 80/20 splits) ===\n")
+print(cv_summary, n = Inf)
+
+# ===============================================================
+# 5) Significance test: M3 vs M2 (paired across 10 iterations)
+# ===============================================================
+acc_wide <- cv_results %>%
+  select(iter, model, accuracy) %>%
+  pivot_wider(names_from = model, values_from = accuracy)
+
+# --- Difference in accuracy between M4 and M2 ---
+acc_diff <- acc_wide$M4 - acc_wide$M2
+acc_diff_15 <- acc_wide$M5 - acc_wide$M1
+# --- Paired t-test ---
+t_res <- t.test(acc_wide$M4, acc_wide$M2, paired = TRUE)
+
+# --- Wilcoxon signed-rank test (nonparametric alternative) ---
+w_res <- suppressWarnings(wilcox.test(acc_wide$M4, acc_wide$M2,
+                                      paired = TRUE, exact = FALSE))
+# --- Nicely formatted output ---
+cat("\n=== M4 vs M2 (Accuracy Comparison) ===\n")
+cat(sprintf("Mean diff = %.4f | t(%.0f)=%.2f, p=%.3f  | n=%d\n",
+            mean(acc_diff, na.rm = TRUE),
+            t_res$parameter, t_res$statistic, t_res$p.value, length(na.omit(acc_diff))))
+
+cat(sprintf("Wilcoxon signed-rank test: W = %.0f, p = %.3f\n",
+            w_res$statistic, w_res$p.value))
+
+
+# --- Paired t-test ---
+t_res <- t.test(acc_wide$M5, acc_wide$M1, paired = TRUE)
+
+# --- Wilcoxon signed-rank test (nonparametric alternative) ---
+w_res <- suppressWarnings(wilcox.test(acc_wide$M5, acc_wide$M1,
+                                      paired = TRUE, exact = FALSE))
+# --- Nicely formatted output ---
+cat("\n=== M1 vs M5 (Accuracy Comparison) ===\n")
+cat(sprintf("Mean diff = %.4f | t(%.0f)=%.2f, p=%.3f  | n=%d\n",
+            mean(acc_diff_15, na.rm = TRUE),
+            t_res$parameter, t_res$statistic, t_res$p.value, length(na.omit(acc_diff_15))))
+
+cat(sprintf("Wilcoxon signed-rank test: W = %.0f, p = %.3f\n",
+            w_res$statistic, w_res$p.value))
+
+# ===============================================================
+# 6) Visualization
+# ===============================================================
+cv_plot <- ggplot(cv_results, aes(x = model, y = accuracy, fill = model)) +
+  geom_violin(trim = FALSE, alpha = 0.6) +
+  geom_jitter(width = 0.15, size = 1.5, alpha = 0.6) +
+  stat_summary(fun = mean, geom = "point", color = "black", size = 3, shape = 18) +
+  stat_summary(fun = median, geom = "point", color = "darkred", size = 2, shape = 16) +
+  theme_minimal(base_size = 13) +
+  labs(
+    title = "Model Accuracy Across 20 Random 80/20 Participant Splits",
+    x = "Model",
+    y = "Accuracy (Proportion Correct)"
+  ) +
+  scale_fill_brewer(palette = "Set2")
+cv_plot
+```
+

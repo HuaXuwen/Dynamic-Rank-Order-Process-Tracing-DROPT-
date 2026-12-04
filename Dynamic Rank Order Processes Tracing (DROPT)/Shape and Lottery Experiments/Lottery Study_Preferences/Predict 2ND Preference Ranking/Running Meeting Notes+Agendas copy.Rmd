@@ -1,0 +1,28 @@
+---
+title: "Running Meeting Notes"
+output:
+    html_document:
+        df_print: paged
+        toc: yes
+        toc_depth: 4    
+        toc_float: 
+            collapsed: true        
+            smooth_scroll: true            
+        code_folding: hide
+        fig_crop: no
+        number_sections: no
+---
+
+
+# Aug 5 2025 
+
+## Agenda
+  * Review of Study 2 analysis
+    * Review all of the Study 2 analysis we have so far and discuss any additional items we would like to see.
+  * Other if we have time:
+      * Modeling question: Can we assume that an attribute is used only when an item is dragged upward along that attribute? dragged up along that attribute is that attribute being used
+      * Xuwen’s question about the differences between Kendall’s tau and Spearman’s rho
+        * Discussion on whether it's appropriate to run t-tests on tau values
+
+## Other
+  * Within-study meta-analysis for Eli’s job market paper (JMP)

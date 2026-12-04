@@ -1,0 +1,2163 @@
+---
+title: "Rank Process - Drag and Drop data in Eli's Quiz Paradigm"
+date: "`r format(Sys.time(), '%d %B, %Y')`"
+output: 
+  html_document:
+    df_print: paged 
+    toc: true
+    toc_depth: 4
+    toc_float: 
+      collapsed: true
+    code_folding: hide
+  html_notebook: 
+    toc: yes
+    toc_depth: '4'
+---
+
+```{r setup, include = F}
+rm(list =ls())
+knitr::opts_chunk$set(
+  message=FALSE, warning=FALSE
+)
+
+library(tidyverse)
+library(psych)
+#### functions ####
+'%notin%' <- Negate('%in%')
+
+substrRisjPlotsubstrRight <- function(x, n){
+  substr(x, nchar(x)-n+1, nchar(x))
+}
+
+
+select <- dplyr::select
+
+
+# I downloaded the data in csv format from Qualtrics. Then I manually removed the first two rows before reading in, so R can read the columns as numeric.
+dat<-read.csv("raw_numeric.csv")%>%
+  filter(Finished==1)%>%
+  filter(RecordedDate>"2024-09-30 15:35:47") %>% # exclude pilot data
+  filter(!is.na(PROLIFIC_PID) & PROLIFIC_PID != "") %>%
+  filter(Q_RecaptchaScore > 0.5) 
+
+
+# na_columns <- sapply(dat, function(x) any(is.na(x)))
+# na_columns_with_na <- na_columns[na_columns == TRUE]
+# names(na_columns_with_na) # seem okay, no NA for ranking test
+
+
+# columns that are factors / characters wont show up here...
+
+# empty_string_factors <- sapply(dat, function(x) {
+#   if (is.factor(x)|is.character(x)) {
+#     any(x == "")
+#   } else {
+#     FALSE
+#   }
+# })
+# empty_string_factors_with_empty <- empty_string_factors[empty_string_factors == TRUE]
+# names(empty_string_factors_with_empty)
+# [1] "treatment"    "confuse_open" "tedious_open" # treatement NA due to control condition, i think?
+# class(dat$RankCount)
+library(sjPlot)
+library(ordinal)
+
+```
+
+# 1. Descriptive Statistics on Effort in the Task
+
+## 1.1 Drag-and-drop count 
+
+* The number of drag-and-drop actions (recorded with the RankCount) - only counts when the a drag-and-drop action results in order changes
+
+```{r}
+psych::describe(dat$RankCount)
+ggplot(dat, aes(x = "", y = RankCount)) + 
+  geom_violin(fill = "lightblue", alpha = 0.5) + 
+  geom_boxplot(width = 0.1, color = "black", alpha = 0.8) + 
+  geom_jitter(width = 0.1, size = 1.5, color = "black", alpha = 0.6) + 
+  theme_minimal() + 
+  labs(title = "Drag-and-drop count (with a total of 6 actions)", 
+       x = "", 
+       y = "Drag-and-drop count ") + 
+  theme(plot.title = element_text(hjust = 0.5))+
+  scale_y_continuous(breaks = seq(1, 7, by = 1), limits = c(1, 7))
+# dat$actions_30
+# dat$condition
+
+```
+
+## 1.2 Correlation between initial and final rank 
+
+* RankProcess data format: {0, initial rank order}{timestamp, new rank order}, etc.
+* low correlations between initial and final rank for all 6 items
+
+```{r}
+initial_order <-  sub("^\\{([^}]*)\\}.*", "\\1", dat$RankProcess) # captures the content within the first {} in the string
+
+initial_order <-gsub("0; ", "",initial_order) # removes the "0" (ms)
+# this results in the initial order in character format (listed from most effective to least effective)
+# tehn we split the cleaned order into individual numbers (as lists of characters )
+initial_order_split <- strsplit(initial_order, ",")
+
+# the following creates initial.actions_[], mirroring the fomrat of how qualtrics store participants' responses for the quiz question
+unique_items <- unique(unlist(initial_order_split)) 
+
+# length(unique_items) # 10 as expected
+initial_positions_df <- data.frame(matrix(ncol = length(unique_items), nrow = length(initial_order_split))) # 402(subj_n) x 6(action_n)
+
+names(initial_positions_df) <- paste0("initial.actions_", unique_items)
+
+# ask ChatGPT's help for the following..: we calculate the initial rank for each item 
+for (i in seq_along(initial_order_split)) { # go thru each participants' initial rank character string
+  initial_order <- initial_order_split[[i]]
+  for (j in seq_along(initial_order)) { # go thru each item
+    item <- initial_order[j]
+    initial_positions_df[i, paste0("initial.actions_", item)] <- j # for respondent i, item (initial.actions_j)'s rank is j. 
+  }
+}
+dat <- cbind(dat, initial_positions_df)
+# initial_positions_df
+# dat%>%
+#   select(RankProcess,actions_11,actions_30) # correct. 10/25/2024
+# Xuwen checking that the above is consistent with how action_[item number] are recorded. Answer is yes:  qualtrics records the first (top) item as  1, second  as 2, etc.
+# dat$RankProcess # {78424, 39,35,36,34,33,38,37,30,32,11}" first participant, final rank
+# dat$actions_11 - 10 # dat$actions_32- 9, etc... 
+
+```
+
+
+```{r}
+# calculate and plot the correlations between the initia and final rank of each item 
+
+cor_results <- data.frame(
+  action = c("actions_11", "actions_30", "actions_32", "actions_33", "actions_34", "actions_36"),
+  initial_action = c("initial.actions_11", "initial.actions_30", "initial.actions_32", 
+                     "initial.actions_33", "initial.actions_34","initial.actions_36"),
+  stringsAsFactors = F
+)
+
+
+#  correlations and p-values
+cor_results <- cor_results %>%
+  rowwise() %>%
+  mutate(
+    correlation = cor.test(dat[[action]], dat[[initial_action]])$estimate,
+    p_value = cor.test(dat[[action]], dat[[initial_action]])$p.value
+  )
+
+#non-corrected p value
+cor_results <- cor_results %>%
+  mutate(sig = p_value < 0.05)
+
+ggplot(cor_results, aes(x = "", y = correlation)) + 
+  geom_violin(fill = "lightblue", alpha = 0.5) + 
+  geom_boxplot(width = 0.1, color = "black", alpha = 0.8) + 
+  geom_jitter(aes(color = sig), width = 0.1, size = 1.5, alpha = 0.6) + 
+  scale_color_manual(values = c("TRUE" = "red", "FALSE" = "black"), 
+                     labels = c("ns.", "p<.05"), 
+                     name = "p value") + 
+  theme_minimal() + 
+  labs(title = "Correlations between initial and final rank for all 6 items", 
+       x = "", 
+       y = "Correlation ") + 
+  theme(plot.title = element_text(hjust = 0.5))
+
+
+psych::describe(cor_results$correlation)
+
+```
+
+## 1.3 Rank Quiz Page Duration
+
+```{r}
+psych::describe(dat$t_actions_Page.Submit)
+```
+
+# 2 Drag-and-Drop (Touch) Exploratory Analysis
+
+* There were 8 instances where the drag-and-drop tracking failed. In these cases, the action moved was not recorded. This is less than 0.1% (8/1,686) of the total drag-and-drop actions in the dataset and involved 7 subjects (7/396 = 1.8%). Still examining the cause of this issue , but one observation is that in these instances, the recorded mousedown time occurred after the mouseup time, indicating some processing error.
+
+* Although there may be methods to infer the action moved, for the following analysis, I have tentatively removed the data from these 7 subjects entirely.
+
+* For simplicity, we will refer to "Drag and Drop" as "Touch" in the following sections.
+
+
+## 2.1 DV1: Touch Count ~ Action * Treatment Condition (Media Hint vs. Intensity Hint)
+
+* For each participant, we calculate the number of times each action is touched, which serves as the DV.
+* The survey uses a 2x2 between-subjects design with two conditions: 
+  * 1] At the beginning of the survey, participants saw a hint instructing them to either consider media coverage or focus on the carbon-saving intensity of each action.
+    + **Media Hint:** _Many of these actions are discussed in the news and on social media. Think about how much you have seen or heard in the news and online about each action._ <span style="color: orange;">This is coded as the "Hint_Media" level.</span> 
+    + **Intensity Hint:** _Think about how much energy each action saves and how many people can do it. The most effective actions are those that save the most CO2 emissions and can be done frequently or by many people._ <span style="color: orange;">This is coded as "Hint_Intensity" level.</span>
+
+  * 2] After the ranking quiz, participants either completed the manipulation checks first or rated the media coverage for each action first. 
+
+* In the following analysis, we focus exclusively on Condition 1] when referring to the term 'condition.'
+
+```{r}
+
+RankProcess<-dat%>%
+  select(ResponseId,RankProcess)%>%
+  separate_rows(RankProcess, sep = "}") %>% #seperate data into long format... 
+  mutate(RankProcess = gsub("[{}]", "", RankProcess))%>% # Remove the remaining curly braces `{`
+  filter(RankProcess!="")%>% # an empty obs is generated for each subject, removed
+  separate(RankProcess, into = c("timing", "order"), sep = ";")%>%
+# RankProcess%>%
+#   filter(is.na(order)) #none
+  group_by(ResponseId)%>%
+  mutate(step=row_number()-1)%>% # first row records the initial position of items.
+  select(step,everything())%>%
+  ungroup()
+
+RankProcess_all<-dat%>%
+  select(ResponseId,RankProcess_all)%>%
+  separate_rows(RankProcess_all, sep = "}") %>%
+  mutate(RankProcess_all = gsub("[{}]", "", RankProcess_all))%>% # Remove the remaining curly braces `{`
+  filter(RankProcess_all!="")%>%
+  separate(RankProcess_all, into = c("timing", "order_all"), sep = ";")
+
+RankProcess<-RankProcess%>%
+  left_join(RankProcess_all,by=c("ResponseId","timing"))%>%
+  mutate(action_moved= sub(",.*", "", order_all))%>% # # Retain only the value before the first comma. This is because the we are asking JavaScript to capture the order at the moment of mousedown, with RankProcess_all, prior to Qualtrics fully integrating the order. Additionally, the moved action consistently appears first in the recorded sequence (tested with the "inspect" function), a feature we use to identify the action taken. This behavior should be periodically checked to confirm if Qualtrics updates any underlying processes. # 10/25/2024 Xuwen.
+  ungroup()%>%
+  mutate(action_moved=as.numeric(action_moved),
+         action.f=as.factor(case_when(
+    action_moved==32 ~ "Vegetarian",
+    action_moved==34 ~ "Car_free",
+    action_moved==11 ~ "Meatless",
+    action_moved==30 ~ "Vegan",
+    action_moved==36 ~ "Hybrid_car",
+    action_moved==33 ~ "Electric_car"
+  )))%>%
+  left_join(dat%>%select(condition,ResponseId),by="ResponseId")
+
+
+# Failed instances of inferring action moved
+# RankProcess%>%
+#   filter(is.na(action_moved))
+# RankProcess%>%
+#   filter(is.na(order_all)) # 6 times things were not recorded properly, whereby we saw mousedown time before mouseup time??? maybe throw away these obs in modeling?
+# RankProcess%>%
+#   filter(ResponseId=="R_7uJkeMihNAZJrah")
+# RankProcess
+# RankProcess%>%
+#   filter(is.na(action_moved))
+# R_1FfYLyKsohoNrhb: cannot tell; needs to be removed
+# 1	R_6qa5WLQulwN1LHz	: cannot tell; needs to be removed
+# 1	R_3KjgMjpYQ2ah4DT	: just remove this row
+# 2	R_7uJkeMihNAZJrah	: 30
+# 4	R_3zATQzlPNGgNoKl	: cannot tell; needs to be removed
+# 5	R_3zATQzlPNGgNoKl	: cannot tell; needs to be removed
+# 3	R_3R4MXYkmk5jEZjs	: 33
+# 2	R_6wn9EcP9GGANocx : just remove this row
+
+# RankProcess%>%
+#   filter(ResponseId=="R_6wn9EcP9GGANocx")
+
+# RankProcess%>%
+#   filter(is.na(action_moved))
+# RankProcess%>%
+#   filter(step!=0) # 1706
+
+na_subj<-RankProcess%>%
+  filter(is.na(action_moved))%>%
+  pull(ResponseId)
+
+library(purrr)
+test<-RankProcess %>%
+  group_by(ResponseId)%>%
+  mutate(
+    # Split the string into parts based on commas
+    parts = str_split(order, ",")
+  ) %>%
+  mutate(
+    Rank1 = sapply(parts, function(x) x[1]),  # Extract before 1st comma
+    Rank2 = sapply(parts, function(x) x[2]),  # Extract before 2nd comma
+    Rank3 = sapply(parts, function(x) x[3]),  # Extract before 3rd comma
+    Rank4 = sapply(parts, function(x) x[4]),  # Extract before 4th comma
+    Rank5 = sapply(parts, function(x) x[5]),  # Extract before 5th comma
+    Rank6 = sapply(parts, function(x) ifelse(length(x) > 5, x[6], NA))  # Extract after 5th comma
+  ) %>%
+  select(-parts)
+
+actions <- c("33", "32", "36", "11", "30", "34")
+for (action in actions) {
+  test[[paste0("current_", action)]] <- NA_integer_
+}
+test <- test %>%
+  rowwise() %>%
+  mutate(
+    across(
+      starts_with("current_"),
+      ~ {
+        action_number <- str_remove(cur_column(), "current_")  # Extract the action number
+        case_when(
+          Rank1 == action_number ~ 1,
+          Rank2 == action_number ~ 2,
+          Rank3 == action_number ~ 3,
+          Rank4 == action_number ~ 4,
+          Rank5 == action_number ~ 5,
+          Rank6 == action_number ~ 6,
+          TRUE ~ 1
+        )
+      }
+    )
+  ) %>%
+  ungroup()
+
+for (action in actions) {
+  test[[paste0("last_", action)]] <- lag(test[[paste0("current_", action)]])
+}
+
+test<-test%>%
+  filter(!ResponseId%in%na_subj)%>%
+  group_by(ResponseId)%>%
+  rowwise() %>%
+  mutate(
+    current_action_moved = get(paste0("current_", action_moved)),  # Get from current columns
+    last_action_moved = get(paste0("last_", action_moved)),        # Get from next columns
+    # Determine the movement direction
+    move_direction = case_when(
+      is.na(last_action_moved) ~ "no_change",  # No next position available
+      current_action_moved < last_action_moved ~ "up",
+      current_action_moved > last_action_moved ~ "down",
+      TRUE ~ "no_change"
+    )
+  ) %>%
+  ungroup()
+# 
+# 
+# test.1 <- test %>%
+#   group_by(ResponseId)%>%
+#   filter(step!=0)
+# 
+# table(test.1$move_direction)
+
+# test.1%>%
+#   filter(move_direction=="no_change")
+# 2	R_5g1JCvy7r7PldxG	12026, 12026	32,11,30,34,33,36	32,11,30,34,33,36	32	
+# 3	R_5k0OJxhOUKHphGU	28894, 28895	34,36,32,30,11,33	34,36,32,30,11,33	34	
+# 4	R_5k0OJxhOUKHphGU	32318, 32319	34,36,33,32,30,11	34,36,33,32,30,11	34	
+
+bug_respondent<-c("R_5g1JCvy7r7PldxG","R_5k0OJxhOUKHphGU","R_5k0OJxhOUKHphGU")
+
+#bug rows...
+# test%>%
+#   filter(ResponseId=="R_5g1JCvy7r7PldxG")
+# 1316/1656
+    # down no_change        up 
+    #   337         3      1316 
+
+test<-test%>%
+  mutate(distance_33=current_33-last_33,
+         distance_11=current_11-last_11,
+         distance_30=current_30-last_30,
+         distance_32=current_32-last_32,
+         distance_34=current_34-last_34,
+         distance_36=current_36-last_36)
+test.group<-test%>%
+  group_by(ResponseId,condition)%>%
+  summarise(distance.sum_33=sum(distance_33,na.rm = T),
+            distance.sum_11=sum(distance_11,na.rm = T),
+            distance.sum_30=sum(distance_30,na.rm = T),
+            distance.sum_32=sum(distance_32,na.rm = T),
+            distance.sum_34=sum(distance_34,na.rm = T),
+            distance.sum_36=sum(distance_36,na.rm = T))%>%
+  ungroup()
+
+
+
+# summary(glm(as.factor(move_direction)~action.f,test%>%filter(step!=0),family=binomial))
+# 
+# lm(as.numeric(move_direction)~action.f,test%>%filter(step!=0))
+# moving up vs. down may be choice set dependent
+```
+
+* The long-format dataset contains a total of 389 * 6 actions = 2,334 observations.
+  + Each subject has 6 observations, corresponding to each action.
+    + **Actions that were not moved are assigned a touch count of 0.**
+* Below are the first 10 observations of this dataset:
+
+```{r}
+
+
+drag_and_drop_count<-RankProcess%>%
+  filter(step!=0)%>% # step=0 shows initial rank. Remove this.
+  # filter(!is.na(action_moved))%>%
+  filter(!ResponseId %in% c(na_subj, bug_respondent))%>%
+  group_by(ResponseId)%>%
+  summarize(action_36_moved.N=sum(action_moved==36),
+            action_33_moved.N=sum(action_moved==33),
+            action_34_moved.N=sum(action_moved==34),
+            action_30_moved.N=sum(action_moved==30),
+            action_32_moved.N=sum(action_moved==32),
+            action_11_moved.N=sum(action_moved==11))%>%
+  ungroup()
+
+dragCount_analysis<-dat%>%
+  filter(!ResponseId%in%na_subj)%>%
+  left_join(drag_and_drop_count,by="ResponseId")%>%
+  mutate(media_11=(meatless),
+         media_30=(vegan),
+         media_32=(vegetarian),
+         media_33=(electric_car),
+         media_34=(car_free),
+         media_36=(flights))%>%
+  select(ResponseId,action_32_moved.N,action_33_moved.N,action_34_moved.N,action_36_moved.N,action_30_moved.N,action_11_moved.N,condition)
+
+dragCount_analysis.long<-
+  dragCount_analysis%>%pivot_longer(cols = c(starts_with("media"), starts_with("action")),
+               names_to = c("variable", "action_number"),
+               names_sep = "_", # not retaining the _moved.N part
+               values_to = "value")%>%
+  # Pivoting action and media to have each respondent-action pair in long format
+  pivot_wider(names_from = "variable", values_from = "value")%>% 
+  rename(drag_drop_count =action)%>%
+  mutate(action.f=as.factor(case_when(
+    action_number==32 ~ "Vegetarian",
+    action_number==34 ~ "Car_free",
+    action_number==11 ~ "Meatless",
+    action_number==30 ~ "Vegan",
+    action_number==36 ~ "Hybrid_car",
+    action_number==33 ~ "Electric_car" # checked against Qualtrics automatically assigned ID to these items. 10/25/2024
+  )),
+  condition=case_when(
+    condition=="heuristic" ~ "Hint_Media",
+    TRUE ~ "Hint_Intensity"
+  ))%>%
+  rename(action_id=action_number)
+# nrow(dragCount_analysis.long) # 2334; good. 
+dragCount_analysis.long%>%
+  head(10)
+
+```
+
+### 2.1.0 Distribution of Touch Count by Action
+
+* The following set of histograms illustrate the number of times each action is touched. Each histogram contains 389 observations, one for each participant.
+
+* Most participants either did not interact with an item or touched it only once. Only a small percentage of participants touched the same item multiple times.
+
+
+```{r}
+
+drag_drop_counts <- dragCount_analysis.long %>%
+  count(action.f,drag_drop_count) %>%
+  group_by(action.f)%>%
+  mutate(percentage = n / sum(n) * 100)%>%
+  ungroup()
+# drag_drop_counts%>%
+#   group_by(action.f)%>%
+#   summarise(subj_count=sum(n)) # all 389, good.
+
+ggplot(drag_drop_counts, aes(x = factor(drag_drop_count), y = n)) +
+  geom_bar(stat = "identity", fill = "lightblue", color = "black") +
+  geom_text(aes(label = paste0(n, " (", round(percentage, 1), "%)")), 
+            vjust = -0.5, color = "blue", size = 3) +  # Adjust font size here
+  labs(title = "Histogram of Touch Count by Action", 
+       x = "Touch Count", 
+       y = "Frequency") +
+  theme_minimal() +
+  theme(
+    strip.text = element_text(size = 8),  # Adjust facet label size
+    plot.title = element_text(hjust = 0.5)
+  ) +
+  facet_wrap(~ action.f, nrow = 3, ncol = 2)+
+  ylim(0,340)
+
+```
+
+
+### 2.1.1 Model-free visualization
+
+* The following plot illustrates the mean and standard error of touch counts for each action, grouped by condition.
+
+```{r}
+
+summary_data <- dragCount_analysis.long %>%
+  dplyr::group_by(condition, action.f) %>%
+  summarize(drag_drop_mean = mean(drag_drop_count, na.rm = TRUE),
+            drag_drop_sd = sd(drag_drop_count, na.rm = TRUE),
+            n = n(),
+            se = drag_drop_sd / sqrt(n),  
+            .groups = "drop")
+
+# dragCount_analysis.long %>%
+#   dplyr::group_by(condition, action.f) %>%
+#   summarize(drag_drop_mean = mean(drag_drop_count, na.rm = TRUE),
+#             drag_drop_sd = sd(drag_drop_count, na.rm = TRUE),
+#             n = n(),
+#             se = drag_drop_mean / sqrt(n),  
+#             .groups = "drop")
+
+
+ggplot(summary_data, aes(x = action.f, y = drag_drop_mean, color = condition)) +
+  geom_point(size = 3, position = position_dodge(0.3)) +  # Use position_dodge to avoid overlap
+  geom_line(position = position_dodge(0.3)) +
+  geom_errorbar(aes(ymin = drag_drop_mean - se, ymax = drag_drop_mean + se), width = 0.2, position = position_dodge(0.3)) +  # Apply position_dodge to error bars as well
+  theme_minimal() +
+  theme(legend.position = "top") +
+  scale_y_continuous(limits = c(0, 1)) +
+  labs(caption = "Error bars represent standard error (SE)",
+       x="Action",
+       y="Number of Drag and Drop") +
+  coord_flip() 
+
+
+```
+
+
+### 2.1.2 Full Model Output
+  * **Model Specification**: 
+    + **IVs and DV:** 
+      + DV: Touch Count
+      + IVs: Main effects of condition and action, the interaction between condition and action, and a random effect for subjects.
+    + **Script**: _lmer(drag_drop_count~action.f*condition.f+(1|ResponseId),dragCount_analysis.long)_
+
+  * **Coding:**
+    + Condition is coded as the following: Hint_Media level as -1 and Hint_intensity level as 1.
+    + Action is coded with living car free as the reference level.
+
+
+```{r}
+library(lmerTest)
+dragCount_analysis.long$condition.f<-as.factor(dragCount_analysis.long$condition)
+contrasts(dragCount_analysis.long$condition.f)<-c(-1,1)
+colnames(contrasts(dragCount_analysis.long$condition.f)) <- "[Hint: Media]"
+contrasts(dragCount_analysis.long$condition.f)
+dragCount_analysis.long$action.f<-relevel(dragCount_analysis.long$action.f,ref="Meatless")
+drag_nunmber_model<-lmer(drag_drop_count~action.f*condition.f+(1|ResponseId),dragCount_analysis.long)
+summary_output <- summary(drag_nunmber_model)
+print(summary_output, digits = 3)
+summary(drag_nunmber_model)
+```
+
+### 2.1.3 Significance testing with lmerTest
+
+* Type 3 Anova is performed
+* While there is a main effect of action, we do **NOT** see an interaction between action and condition.
+* ANOVA outputs are rounded to 3 digits for readability. 
+
+```{r}
+lmer_anova <- anova(drag_nunmber_model)
+lmer_anova <- as.data.frame(round(lmer_anova, 3))
+lmer_anova
+
+```
+
+### 2.1.4 Visualizing Model Predictions Using the effects Package
+
+* **Error bars indicate 95% CI**
+
+```{r}
+
+library(effects)
+library(pbkrtest)
+
+
+drag_and_drop.plot <- Effect(c("action.f", "condition.f"),
+                          drag_nunmber_model) %>%
+  as.data.frame()%>%
+  mutate(
+         fit = fit,
+         lower = lower,
+         upper = upper )
+
+ggplot(drag_and_drop.plot, aes(x = action.f, y = fit, group = condition.f, color = condition.f)) +
+geom_point(size = 3, position = position_dodge(0.3)) +  # Add jitter to avoid overlap
+  geom_errorbar(aes(ymin = lower, ymax = upper), width = 0.1, position = position_dodge(0.3)) +  
+  labs(color = "Condition",x="Action",y="Touch Frequency")+
+  theme_minimal() +
+  theme(legend.position = "top")+
+  coord_flip()+
+  scale_y_continuous(limits = c(0, 1)) 
+
+```
+
+
+### 2.1.5 Exploratory Analysis
+
+#### Attention Checks and Dose
+
+* We examine three models, each focusing on different subgroups of subjects:
+  * 1] Those who provided the correct answer to both attention check questions.
+    + ATTN1: _"I typically work twenty-eight hours in a day"_; response options from Strongly Disagree to Strongly Agree.
+    + ATTN2: "Please select 'Sales tax affects local economies'"
+  * 2] Those who correctly answered the dosage questions.
+    + Defined as those who selected "I definitely / I think I saw [the correct condition they were assigned to]"
+  * 3] Those who met both criteria (1 and 2).
+* Unfortunately..., none of the models indicate a significant interaction between condition and action.
+
+```{r}
+ATTN.fail_subj<-dat%>%
+  mutate(ATTN=attn1+attn2)%>%
+  filter(ATTN!=2)%>%
+  pull(ResponseId)
+
+DOSE.fail_subj<-dat%>%
+  mutate(dose.recoded=case_when(
+    dose%in%c(4,5) ~ "Media",
+    dose%in%c(1,2) ~ "Intensity",
+    TRUE ~ NA
+  ))%>%
+  filter(is.na(dose.recoded)|(dose.recoded=="Media"&condition=="Target")|(dose.recoded=="Intensity"&condition=="Heuristic"))%>%
+  pull(ResponseId)
+
+
+dragCount_analysis.long_ATTN<-dragCount_analysis.long%>%
+  filter(!ResponseId%in%ATTN.fail_subj)
+dragCount_analysis.long_ATTN$condition.f<-as.factor(dragCount_analysis.long_ATTN$condition)
+contrasts(dragCount_analysis.long_ATTN$condition.f)<-c(-1,1)
+colnames(contrasts(dragCount_analysis.long_ATTN$condition.f)) <- "[Hint: Media]"
+drag_nunmber_model_ATTN<-lmer(drag_drop_count~action.f*condition.f+(1|ResponseId),dragCount_analysis.long_ATTN)
+
+dragCount_analysis.long_DOSE<-dragCount_analysis.long%>%
+  filter(!ResponseId%in%DOSE.fail_subj)
+dragCount_analysis.long_DOSE$condition.f<-as.factor(dragCount_analysis.long_DOSE$condition)
+contrasts(dragCount_analysis.long_DOSE$condition.f)<-c(-1,1)
+colnames(contrasts(dragCount_analysis.long_DOSE$condition.f)) <- "[Hint: Media]"
+drag_nunmber_model_DOSE<-lmer(drag_drop_count~action.f*condition.f+(1|ResponseId),dragCount_analysis.long_DOSE)
+
+dragCount_analysis.long_ATTN_DOSE<-dragCount_analysis.long%>%
+  filter(!(ResponseId%in%DOSE.fail_subj|ResponseId%in%ATTN.fail_subj))
+dragCount_analysis.long_ATTN_DOSE$condition.f<-as.factor(dragCount_analysis.long_ATTN_DOSE$condition)
+contrasts(dragCount_analysis.long_ATTN_DOSE$condition.f)<-c(-1,1)
+colnames(contrasts(dragCount_analysis.long_ATTN_DOSE$condition.f)) <- "[Hint: Media]"
+drag_nunmber_model_ATTN_DOSE<-lmer(drag_drop_count~action.f*condition.f+(1|ResponseId),dragCount_analysis.long_ATTN_DOSE)
+
+
+tab_model(drag_nunmber_model,drag_nunmber_model_ATTN,drag_nunmber_model_DOSE,drag_nunmber_model_ATTN_DOSE,show.ci = F,show.se = T,df.method = "satterthwaite", dv.labels = c("Full Sample", "Passing ATTNs", "Passing DOSE", "Passing ATTNs AND DOSE")
+)
+
+```
+
+* **ANOVA - Passing ATTNs**
+
+```{r}
+
+lmer_anova <- anova(drag_nunmber_model_ATTN)
+lmer_anova <- as.data.frame(round(lmer_anova, 3))
+lmer_anova
+```
+
+* **ANOVA - Passing DOSE**
+
+```{r}
+lmer_anova <- anova(drag_nunmber_model_DOSE)
+lmer_anova <- as.data.frame(round(lmer_anova, 3))
+lmer_anova
+
+```
+
+
+* **ANOVA - Passing ATTNs AND DOSE**
+
+```{r}
+
+lmer_anova <- anova(drag_nunmber_model_ATTN_DOSE)
+lmer_anova <- as.data.frame(round(lmer_anova, 3))
+lmer_anova
+```
+
+
+
+#### Manipulation Checks
+
++ For manipulation checks, participants rated the extent to which they relied upon the following factors when ranking actions by CO2 savings:
+    + 1) **Intensity**. Prompt: _To rank which actions save more CO2 than others, to what extent did you consider your knowledge about the emissions saved by each action?_
+    + 2) **Frequency**. Prompt: _To rank which actions save more CO2 than others, to what extent did you consider how frequently each action is done or how many people do it?_
+    + 3) **Media**. Prompt: _To rank which actions save more CO2 than others, to what extent did you consider how frequently each action is covered in the news and on social media?_
+    + All responses in 5-point Likert scale from "I did not consider this at all" to "I only considered this"
+
++ We could predict touch count using the main effects of each manipulation check, the main effect of action, and interactions between them. If significant interactions are found, this would provide correlational evidence of attribute substitution in the drag-and-drop data?
+    
+<!-- ```{r} -->
+
+<!-- dragCount_analysis.long.explore<-dragCount_analysis.long%>% -->
+<!--   left_join(dat%>%select(ResponseId,media,frequency,intensity),by="ResponseId") -->
+
+<!-- drag_count_model_freq<-lmer(drag_drop_count~action.f*intensity+(1|ResponseId),dragCount_analysis.long.explore) -->
+
+<!-- drag_count_model_intensity<-lmer(drag_drop_count~action.f*intensity+(1|ResponseId),dragCount_analysis.long.explore) -->
+
+<!-- drag_count_model_media<-lmer(drag_drop_count~action.f*media+(1|ResponseId),dragCount_analysis.long.explore) -->
+
+<!-- tab_model(drag_count_model_freq,drag_count_model_intensity,drag_count_model_media,show.ci = F,show.se = T,df.method = "satterthwaite", dv.labels = c("Intensity", "Passing DOSE", "Passing ATTNs AND DOSE") -->
+<!-- ) -->
+<!-- ``` -->
+
+<!-- * **ANOVA - Passing ATTNs** -->
+
+<!-- ```{r} -->
+<!-- anova(drag_count_model_freq) -->
+<!-- ``` -->
+
+<!-- * **ANOVA - Passing DOSE** -->
+
+<!-- ```{r} -->
+<!-- anova(drag_count_model_intensity) -->
+<!-- ``` -->
+
+
+<!-- * **ANOVA - Passing ATTNs AND DOSE** -->
+
+<!-- ```{r} -->
+<!-- anova(drag_count_model_media) -->
+<!-- ``` -->
+
+<!-- * **ANOVA - ** -->
+
+### 2.1.6 Touch Count and Subjective Rank
+
+I plotted scatterplots for each action, with Touch Count on the x-axis and Subjective Rank on the y-axis.
+
+  + Note: Smaller numbers on the y-axis indicate that the action is ranked higher/more effective. Apologies if this is a bit confusing and I will revise..
+
+
+```{r}
+
+dat_long<-dat %>%
+      select(ResponseId, actions_11, actions_30, actions_32, actions_33, actions_34, actions_36) %>%
+      pivot_longer(
+        cols = starts_with("actions_"),
+        names_to = "action_id",  
+        values_to = "final_rank"     
+      )%>%
+      mutate(
+        action_id = str_extract(action_id, "\\d+"),  # Extract only the numeric part
+        final_rank=7-final_rank # reverse coding
+      )
+
+dragCount_analysis.long.explore<-dragCount_analysis.long%>%
+  left_join(dat_long,by=c("ResponseId","action_id"))%>%
+  mutate(
+         action.f=as.factor(case_when(
+    action_id==32 ~ "Vegetarian",
+    action_id==34 ~ "Car_free",
+    action_id==11 ~ "Meatless",
+    action_id==30 ~ "Vegan",
+    action_id==36 ~ "Hybrid_car",
+    action_id==33 ~ "Electric_car"
+  )))%>%
+  mutate(drag_drop_indicator=case_when(drag_drop_count==0~0,
+                                       TRUE~1))
+
+
+cor_values <- dragCount_analysis.long.explore %>%
+  group_by(action.f) %>%
+  summarize(correlation = cor(drag_drop_count, final_rank, use = "complete.obs"),
+            p_value = cor.test(drag_drop_count, final_rank)$p.value,
+            p_value=round(p_value,3))
+
+dragCount_analysis.long.explore <- dragCount_analysis.long.explore %>%
+  left_join(cor_values, by = "action.f")
+dragCount_analysis.long.explore$action.f <- factor(
+  dragCount_analysis.long.explore$action.f,
+  levels = c("Car_free", "Electric_car", "Hybrid_car", "Meatless", "Vegan", "Vegetarian")
+)
+ggplot(dragCount_analysis.long.explore, aes(x = drag_drop_indicator, y = final_rank)) +
+  geom_jitter(alpha = 0.3, width = 0.2, height = 0.2) +
+  geom_smooth(method = "lm", se = F, color = "red") +  
+  facet_wrap(~action.f, scales = "free") +  
+  theme_minimal() +
+  labs(
+    x = "Touch Count",
+    y = "Subjective Rank (6=Most Effective)",
+    title = "",
+    caption = ""
+  ) +
+  scale_y_continuous(
+    limits = c(1, 6),  # Set y-axis range
+    breaks = seq(1, 6, 1)  # Set breaks at intervals of 1
+  ) +
+  scale_x_continuous(
+    breaks = c(0, 1),  # Only show 0 and 1 on the x-axis
+    limits = c(-0.5, 1.5)  # Provide space around the points for better visibility
+  ) +
+  geom_text(
+    data = cor_values,
+    aes(x = -0.2, y = 5.5, label = paste0("r = ", round(correlation, 2), "\n", "p = ", format(p_value, digits = 3))),
+    inherit.aes = FALSE,
+    size = 5,
+    color = "darkorange",
+    fontface = "bold"
+  )+
+  theme(
+    text = element_text(size = 14, face = "bold"),  #t
+    axis.title = element_text(size = 16, face = "bold"), 
+    axis.text = element_text(size = 12, face = "bold"),  
+    strip.text = element_text(size = 14, face = "bold")  
+  )
+
+# dragCount_analysis.long.explore%>%
+#   filter(drag_drop_count==0) # 907, good
+```
+
+**Attribute Rating Rank**
+
+```{r}
+dat_long.media<-dat %>%
+      select(ResponseId, attr_actions_11=meatless, attr_actions_30=vegan, attr_actions_32=vegetarian, attr_actions_33=electric_car, attr_actions_34=car_free, attr_actions_36=flights) %>%
+      pivot_longer(
+        cols = starts_with("attr_actions_"),
+        names_to = "action_id",  
+        values_to = "Media_rating"     
+      )%>%
+      mutate(
+        action_id = str_extract(action_id, "\\d+")  # Extract only the numeric part
+      )%>%
+  mutate(
+         action.f=as.factor(case_when(
+    action_id==32 ~ "Vegetarian",
+    action_id==34 ~ "Car_free",
+    action_id==11 ~ "Meatless",
+    action_id==30 ~ "Vegan",
+    action_id==36 ~ "Hybrid_car",
+    action_id==33 ~ "Electric_car"
+  )))%>%
+  mutate(
+    Media_rating=case_when(
+      Media_rating==1~1,
+      TRUE~Media_rating-2
+    )
+  )%>%
+  group_by(ResponseId) %>%
+  arrange(ResponseId, desc(Media_rating)) %>%
+  mutate(
+    Media_rank = min_rank(-Media_rating),  # Assign ranks with jumps for ties
+    Media_rank = 6-Media_rank # reverse coding
+  ) %>%
+  ungroup()
+```
+
+```{r}
+
+media_heavy<-dat%>%filter(media>=5)%>%pull(ResponseId)
+
+# range(dat_long.media$Media_rank)
+
+dragCount_analysis.long_explore<-dragCount_analysis.long%>%
+  left_join(dat_long.media,by=c("ResponseId","action.f"))%>%
+  mutate(drag_drop_indicator=case_when(drag_drop_count==0~0,
+                                       TRUE~1))
+
+cor_values <- dragCount_analysis.long_explore %>%
+  group_by(action.f,condition.f) %>%
+  summarize(correlation = cor(drag_drop_indicator, Media_rank, use = "complete.obs"),
+            p_value = cor.test(drag_drop_indicator, Media_rank)$p.value,
+            n=n())%>%
+  ungroup()
+
+
+
+dragCount_analysis.long_explore$action.f <- factor(
+  dragCount_analysis.long_explore$action.f,
+  levels = c("Car_free", "Electric_car", "Hybrid_car", "Meatless", "Vegan", "Vegetarian")
+)
+dragCount_analysis.long_explore <- dragCount_analysis.long_explore %>%
+  left_join(cor_values, by = c("action.f","condition.f"))
+cor_values
+
+Hint_Intensity_plot<-ggplot(dragCount_analysis.long_explore%>%filter(condition.f=="Hint_Intensity"), aes(x = drag_drop_indicator, y = Media_rank)) +
+  geom_jitter(alpha = 0.3, width = 0.2, height = 0.2) +
+  geom_smooth(method = "lm", se = F, color = "red") +  
+  facet_wrap(~action.f, scales = "free") +  
+  theme_minimal() +
+  labs(
+    x = "Touch Count",
+    y = "Media Attribute Rank (6=Highest)",
+    title = "Hint Intensity",
+    caption = ""
+  ) +
+  scale_y_continuous(
+    limits = c(1, 6),  # Set y-axis range
+    breaks = seq(1, 6, 1)  # Set breaks at intervals of 1
+  ) +
+  scale_x_continuous(
+    breaks = c(0, 1),  # Only show 0 and 1 on the x-axis
+    limits = c(-0.5, 1.5)  # Provide space around the points for better visibility
+  ) +
+  geom_text(
+    data = cor_values%>%filter(condition.f=="Hint_Intensity"),
+    aes(x = -0.2, y = 5, label = paste0("r = ", round(correlation, 2), "\n", "p = ", format(p_value, digits = 3))),
+    inherit.aes = FALSE,
+    size = 5,
+    color = "darkorange",
+    fontface = "bold"
+  )+
+  theme(
+    text = element_text(size = 14, face = "bold"),  #t
+    axis.title = element_text(size = 16, face = "bold"), 
+    axis.text = element_text(size = 12, face = "bold"),  
+    strip.text = element_text(size = 14, face = "bold")  
+  )
+Hint_Media_plot<-ggplot(dragCount_analysis.long_explore%>%filter(condition.f=="Hint_Media"), aes(x = drag_drop_indicator, y = Media_rank)) +
+  geom_jitter(alpha = 0.3, width = 0.2, height = 0.2) +
+  geom_smooth(method = "lm", se = F, color = "red") +  
+  facet_wrap(~action.f, scales = "free") +  
+  theme_minimal() +
+  labs(
+    x = "Touch Count",
+    y = "Media Attribute Rank (6=Highest)",
+    title = "Hint Media",
+    caption = ""
+  ) +
+  scale_y_continuous(
+    limits = c(1, 6),  # Set y-axis range
+    breaks = seq(1, 6, 1)  # Set breaks at intervals of 1
+  ) +
+  scale_x_continuous(
+    breaks = c(0, 1),  # Only show 0 and 1 on the x-axis
+    limits = c(-0.5, 1.5)  # Provide space around the points for better visibility
+  ) +
+  geom_text(
+    data = cor_values%>%filter(condition.f=="Hint_Media"),
+    aes(x = -0.2, y = 5, label = paste0("r = ", round(correlation, 2), "\n", "p = ", format(p_value, digits = 3))),
+    inherit.aes = FALSE,
+    size = 5,
+    color = "darkorange",
+    fontface = "bold"
+  )+
+  theme(
+    text = element_text(size = 14, face = "bold"),  #t
+    axis.title = element_text(size = 16, face = "bold"), 
+    axis.text = element_text(size = 12, face = "bold"),  
+    strip.text = element_text(size = 14, face = "bold")  
+  )
+library(patchwork)
+Hint_Media_plot/Hint_Intensity_plot
+```
+
+
+# Models...
+
+Work in progres.. Considering the following:
+
+  + **To test overall relationship:** lmer(subjective Rank ~Touch Count+(1|ResponseId)+(1|action.f))
+  
+  + **To test Interaction:** lmer(subjective Rank ~Touch Count * Action (1|ResponseId))
+  
+ 
+```{r}
+
+intial_position<-test %>%
+  filter(step == 0) %>%  # Filter for rows where `step == 0`
+  select(ResponseId, current_33:current_34) %>%  # Select relevant columns
+  pivot_longer(
+    cols = starts_with("current_"),  # All columns that start with "current_"
+    names_to = "action_id",          # New column to store the original column names
+    values_to = "initial_position"   # New column to store the values
+  )%>%
+  mutate(action_id = str_extract(action_id, "\\d+"))
+
+
+# dragCount_analysis.long_explore_intial<-dragCount_analysis.long.explore%>%
+#   left_join(intial_position,by=c("ResponseId","action_id"))%>%
+#   left_join(dat_long.media,by=c("ResponseId","action.f","action_id"))
+# dragCount_analysis.long_explore_intial
+# cor(dragCount_analysis.long_explore_intial$initial_position,dragCount_analysis.long_explore_intial$final_rank)
+# 
+# 
+# drag_nunmber_model_ATTN_DOSE<-lm(drag_drop_count~initial_position*Media_rating,dragCount_analysis.long_explore_intial%>%filter(action.f=="Electric_car"))
+# summary(drag_nunmber_model_ATTN_DOSE)
+# anova(drag_nunmber_model_ATTN_DOSE)
+
+```
+
+
+##  2.2 DV2: Touch Order ~ Action * Treatment Condition (Media Hint vs. Intensity Hint)
+
+* The DV, touch order, reflects the sequence in which actions are touched. Actions that are not touched are assigned the total number of actions, which is 6 in our case. For example, if a participant moves action A three times, then action B twice, followed by action C once, but does not touch actions D, E, or F, the touch order for each action is: A=1, B=2, C=3, and D=E=F=6.
+  + This coding approach simplifies cases where an action is touched multiple times (as in the example). However, as discussed in Section 2.1.0, it is relatively rare that participants touch the same action repeatedly, justifying this simplification.
+  
+* Below are the first 10 observations of this dataset:
+
+```{r}
+# need to check if this does things correctedly
+
+
+
+drag_order_analysis<-RankProcess%>%
+  filter(step!=0)%>%
+  filter(!ResponseId %in% c(na_subj, bug_respondent))%>%
+  group_by(ResponseId)%>%
+  arrange(step)%>%
+  filter(!duplicated(action_moved))%>%
+  mutate(order=row_number())%>%
+  ungroup()
+
+
+drag_order_analysis.long <- expand_grid(
+  ResponseId = unique(drag_order_analysis$ResponseId),
+  action.f = unique(drag_order_analysis$action.f) 
+)
+
+drag_order_analysis.long_NA<-drag_order_analysis.long
+drag_order_analysis.long_JONAS<-drag_order_analysis.long
+
+drag_order_analysis.long<-drag_order_analysis.long%>%
+  left_join(drag_order_analysis%>%select(ResponseId,action.f,order),by=c("ResponseId","action.f"))%>%
+  left_join(drag_order_analysis%>%select(ResponseId,condition)%>%filter(!duplicated(ResponseId)),by=c("ResponseId"))%>%
+  mutate(order = case_when(!is.na(order)~order,
+                           TRUE~6),
+  condition=case_when(
+    condition=="heuristic" ~ "Hint_Media",
+    TRUE ~ "Hint_Intensity"
+  ))
+
+
+# length(unique(drag_order_analysis.long$ResponseId)) #389, good.
+# drag_order_analysis.long%>%
+#   group_by(ResponseId)%>%
+#   summarize(n_6=n_distinct(action.f))%>%
+#    filter(n_6!=6) # none, good
+drag_order_analysis.long%>%
+  head(10)
+# psych::describe(drag_order_analysis.long$order) # between 1 and 6, good.
+```
+
+### 2.2.0 Distribution of Touch Order by Action
+
+* The following set of histograms illustrate the distribution of touch order. Each histogram contains 389 observations, one for each participant.
+
+```{r}
+
+drag_order_counts <- drag_order_analysis.long %>%
+  count(action.f,order) %>%
+  group_by(action.f)%>%
+  mutate(percentage = n / sum(n) * 100)%>%
+  ungroup()
+# drag_drop_counts%>%
+#   group_by(action.f)%>%
+#   summarise(subj_count=sum(n)) # all 389, good.
+
+ggplot(drag_order_counts, aes(x = factor(order), y = n)) +
+  geom_bar(stat = "identity", fill = "lightblue", color = "black") +
+  geom_text(aes(label = paste0(n, " (", round(percentage, 1), "%)")), 
+            vjust = -0.5, color = "blue", size = 3) +  # Adjust font size here
+  labs(title = "Histogram of Touch Order by Action", 
+       x = "Touch Order", 
+       y = "Frequency") +
+  theme_minimal() +
+  theme(
+    strip.text = element_text(size = 8),  # Adjust facet label size
+    plot.title = element_text(hjust = 0.5)
+  ) +
+  facet_wrap(~ action.f, nrow = 3, ncol = 2)+
+  ylim(0,250)
+
+```
+
+### 2.2.0 (Descriptive Cont.) Distribution of Mean Touch Order 
+
+* The following plot illustrates the distribution of mean touch order across subjects, with one observation per participant, totaling 389.
+
+* The mean touch order ranges from a minimum of 3.5 (where all 6 action is moved) to a maximum of 6 (where no action is moved).
+
+```{r}
+mean_order.subj <- drag_order_analysis.long %>%
+  group_by(ResponseId)%>%
+  mutate(mean_order = mean(order))%>%
+  ungroup()
+# mean_order.subj%>%
+#   filter(is.na(mean_order)) # none, good
+# drag_drop_counts%>%
+#   group_by(action.f)%>%
+#   summarise(subj_count=sum(n)) # all 389, good.
+
+ggplot(mean_order.subj, aes(x = mean_order)) +
+  geom_density(fill = "lightblue", color = "black", alpha = 0.5) +
+  geom_rug(sides = "b", color = "blue") +  # Rug plot along the bottom (x-axis) for individual data points
+  labs(
+    title = "Density Plot of Mean Touch Order",
+    x = "Mean Touch Order",
+    y = "Density"
+  ) 
+```
+
+
+### 2.2.1 Model-free visualization
+
+* The following plot illustrates the mean and standard error of touch order for each action, grouped by condition.
+
+```{r}
+
+summary_data <- drag_order_analysis.long %>%
+  dplyr::group_by(condition, action.f) %>%
+  summarize(order_mean = mean(order, na.rm = TRUE),
+            order_sd = sd(order, na.rm = TRUE),
+            n = n(),
+            se = order_sd / sqrt(n),  # Standard error
+            .groups = "drop")
+
+ggplot(summary_data, aes(x = action.f, y = order_mean, color = condition)) +
+  geom_point(size = 3, position = position_dodge(0.3)) +  # Use position_dodge to avoid overlap
+  geom_line(position = position_dodge(0.3)) +
+  geom_errorbar(aes(ymin = order_mean - se, ymax = order_mean + se), width = 0.2, position = position_dodge(0.3)) +  # Apply position_dodge to error bars as well
+  theme_minimal() +
+  theme(legend.position = "top") +
+  labs(caption = "Error bars represent standard error (SE)",x="Action",y="Touch Order") +
+  coord_flip() 
+```
+
+
+### 2.2.2 Full Model Output
+  * **Model Specification**: 
+    + **IVs and DV:** 
+      + DV: Touch order
+      + IVs: Main effects of condition and action, the interaction between condition and action, and a random effect for subjects.
+    + **Script**: _lmer(order~action.f*condition.f+(1|ResponseId),drag_order_analysis.long)_
+
+  * **Coding:**
+    + Condition is coded as the following: Hint_Media level as -1 and Hint_intensity level as 1.
+    + Action is coded with living car free as the reference level.
+  * **Other:** Respondent Random Intercept variance is estimated to be 0.
+
+
+```{r}
+
+drag_order_analysis.long$condition.f<-as.factor(drag_order_analysis.long$condition)
+contrasts(drag_order_analysis.long$condition.f)<-c(-1,1)
+colnames(contrasts(drag_order_analysis.long$condition.f)) <- "[Hint: Media]"
+contrasts(drag_order_analysis.long$condition.f)
+drag_order_analysis.long$action.f<-relevel(drag_order_analysis.long$action.f,ref="Meatless")
+drag_order_model<-lmer(order~action.f*condition.f+(1|ResponseId),drag_order_analysis.long)
+summary_output <- summary(drag_order_model)
+print(summary_output)
+
+```
+
+### 2.2.3 Significance testing with lmerTest
+
+* Type 3 Anova is performed
+* We do **NOT** see an interaction between action and condition.
+
+```{r}
+
+
+lmer_anova <- anova(drag_order_model)
+lmer_anova <- as.data.frame(round(lmer_anova, 3))
+lmer_anova
+```
+
+### 2.2.4 Visualizing Model Predictions Using the effects Package
+
+* **Error bars indicate 95% CI**
+
+```{r}
+
+library(effects)
+
+drag_and_drop.plot <- Effect(c("action.f", "condition.f"),
+                          drag_order_model) %>%
+  as.data.frame()%>%
+  mutate(
+         fit = fit,
+         lower = lower,
+         upper = upper )
+
+
+ggplot(drag_and_drop.plot, aes(x = action.f, y = fit, group = condition.f, color = condition.f)) +
+geom_point(size = 3, position = position_dodge(0.3)) + 
+  geom_errorbar(aes(ymin = lower, ymax = upper), width = 0.1, position = position_dodge(0.3)) +  # Add jitter to error bars as well
+  ylab("Touch Order") +
+  theme_minimal() +
+  theme(legend.position = "top")+
+  coord_flip()+
+  scale_y_continuous(limits = c(1, 6)) 
+
+
+# condition
+# <chr>
+# mean_11
+# <dbl>
+# mean_30
+# <dbl>
+# heuristic	5.311558	3.633166		
+# target	4.989848	3.751269	
+```
+
+
+### 2.2.5 Exploratory Analysis
+
+#### Attention Checks and Dose
+
+* We examine three models, each focusing on different subgroups of subjects:
+  * 1] Those who provided the correct answer to both attention check questions.
+  * 2] Those who correctly answered the dosage questions.
+  * 3] Those who met both criteria (1 and 2).
+* Unfortunately..., none of the models indicate a significant interaction between condition and action.
+
+
+```{r}
+
+drag_order_analysis.long_ATTN<-drag_order_analysis.long%>%
+  filter(!ResponseId%in%ATTN.fail_subj)
+drag_order_analysis.long_ATTN$condition.f<-as.factor(drag_order_analysis.long_ATTN$condition)
+contrasts(drag_order_analysis.long_ATTN$condition.f)<-c(-1,1)
+colnames(contrasts(drag_order_analysis.long_ATTN$condition.f)) <- "[Hint: Media]"
+drag_order_model_ATTN<-lmer(order~action.f*condition.f+(1|ResponseId),drag_order_analysis.long_ATTN)
+
+drag_order_analysis.long_DOSE<-drag_order_analysis.long%>%
+  filter(!ResponseId%in%DOSE.fail_subj)
+drag_order_analysis.long_DOSE$condition.f<-as.factor(drag_order_analysis.long_DOSE$condition)
+contrasts(drag_order_analysis.long_DOSE$condition.f)<-c(-1,1)
+colnames(contrasts(drag_order_analysis.long_DOSE$condition.f)) <- "[Hint: Media]"
+drag_order_model_DOSE<-lmer(order~action.f*condition.f+(1|ResponseId),drag_order_analysis.long_DOSE)
+
+drag_order_analysis.long_ATTN_DOSE<-drag_order_analysis.long%>%
+  filter(!(ResponseId%in%DOSE.fail_subj|ResponseId%in%ATTN.fail_subj))
+drag_order_analysis.long_ATTN_DOSE$condition.f<-as.factor(drag_order_analysis.long_ATTN_DOSE$condition)
+contrasts(drag_order_analysis.long_ATTN_DOSE$condition.f)<-c(-1,1)
+colnames(contrasts(drag_order_analysis.long_ATTN_DOSE$condition.f)) <- "[Hint: Media]"
+drag_order_model_ATTN_DOSE<-lmer(order~action.f*condition.f+(1|ResponseId),drag_order_analysis.long_ATTN_DOSE)
+
+tab_model(drag_order_model,drag_order_model_ATTN,drag_order_model_DOSE,drag_order_model_ATTN_DOSE,show.ci = F,show.se = T,df.method = "satterthwaite")
+```
+
+
+```{r}
+intial_position<-intial_position%>%
+  mutate(action.f=case_when(action_id==32 ~ "Vegetarian",
+    action_id==34 ~ "Car_free",
+    action_id==11 ~ "Meatless",
+    action_id==30 ~ "Vegan",
+    action_id==36 ~ "Hybrid_car",
+    action_id==33 ~ "Electric_car"))
+  
+dragCount_analysis.long_explore_intial<-drag_order_analysis.long%>%
+  left_join(intial_position,by=c("ResponseId","action.f"))%>%
+  left_join(dat_long.media,by=c("ResponseId","action.f","action_id"))
+
+
+cor(dragCount_analysis.long_explore_intial$initial_position,dragCount_analysis.long_explore_intial$order)
+
+
+drag_nunmber_model_ATTN_DOSE<-lmer(order~initial_position*Media_rating*action.f+(1|ResponseId)+(1|action.f),dragCount_analysis.long_explore_intial)
+summary(drag_nunmber_model_ATTN_DOSE)
+anova(drag_nunmber_model_ATTN_DOSE)
+
+
+drag_nunmber_model_ATTN_DOSE<-lm(order~initial_position*Media_rating,dragCount_analysis.long_explore_intial%>%filter(action.f=="Vegetarian"))
+summary(drag_nunmber_model_ATTN_DOSE)
+anova(drag_nunmber_model_ATTN_DOSE)
+```
+
+
+* **ANOVA - Passing ATTNs**
+
+```{r}
+
+lmer_anova <- anova(drag_order_model_ATTN)
+lmer_anova <- as.data.frame(round(lmer_anova, 3))
+lmer_anova
+```
+
+* **ANOVA - Passing DOSE**
+
+```{r}
+
+
+lmer_anova <- anova(drag_order_model_DOSE)
+lmer_anova <- as.data.frame(round(lmer_anova, 3))
+lmer_anova
+```
+
+
+* **ANOVA - Passing ATTNs AND DOSE**
+
+```{r}
+
+lmer_anova <- anova(drag_order_model_ATTN_DOSE)
+lmer_anova <- as.data.frame(round(lmer_anova, 3))
+lmer_anova
+```
+
+#### Manipulation Checks
+
++ For manipulation checks, participants rated the extent to which they relied upon the following factors when ranking actions by CO2 savings:
+    + 1) **Intensity**. Prompt: _To rank which actions save more CO2 than others, to what extent did you consider your knowledge about the emissions saved by each action?_
+    + 2) **Frequency**. Prompt: _To rank which actions save more CO2 than others, to what extent did you consider how frequently each action is done or how many people do it?_
+    + 3) **Media**. Prompt: _To rank which actions save more CO2 than others, to what extent did you consider how frequently each action is covered in the news and on social media?_
+    + All responses in 5-point Likert scale from "I did not consider this at all" to "I only considered this"
+
++ We could predict touch order using the main effects of each manipulation check, the main effect of action, and interactions between them. If significant interactions are found, this would provide correlational evidence of attribute substitution in the drag-and-drop data?
+    
+<!-- ```{r} -->
+
+<!-- dragCount_analysis.long.explore<-dragCount_analysis.long%>% -->
+<!--   left_join(dat%>%select(ResponseId,media,frequency,intensity),by="ResponseId") -->
+
+<!-- drag_count_model_freq<-lmer(drag_drop_count~action.f*intensity+(1|ResponseId),dragCount_analysis.long.explore) -->
+
+<!-- drag_count_model_intensity<-lmer(drag_drop_count~action.f*intensity+(1|ResponseId),dragCount_analysis.long.explore) -->
+
+<!-- drag_count_model_media<-lmer(drag_drop_count~action.f*media+(1|ResponseId),dragCount_analysis.long.explore) -->
+
+<!-- tab_model(drag_count_model_freq,drag_count_model_intensity,drag_count_model_media,show.ci = F,show.se = T,df.method = "satterthwaite", dv.labels = c("Intensity", "Passing DOSE", "Passing ATTNs AND DOSE") -->
+<!-- ) -->
+<!-- ``` -->
+
+<!-- * **ANOVA - Passing ATTNs** -->
+
+<!-- ```{r} -->
+<!-- anova(drag_count_model_freq) -->
+<!-- ``` -->
+
+<!-- * **ANOVA - Passing DOSE** -->
+
+<!-- ```{r} -->
+<!-- anova(drag_count_model_intensity) -->
+<!-- ``` -->
+
+
+<!-- * **ANOVA - Passing ATTNs AND DOSE** -->
+
+<!-- ```{r} -->
+<!-- anova(drag_count_model_media) -->
+<!-- ``` -->
+
+<!-- * **ANOVA - ** -->
+
+
+
+<!-- #### Manipulation Checks -->
+
+<!-- ```{r} -->
+
+<!-- ``` -->
+
+
+<!-- ```{r} -->
+
+<!-- drag_order_analysis.long.explore<-drag_order_analysis.long%>% -->
+<!--   left_join(dat%>%select(ResponseId,media,frequency,intensity),by="ResponseId") -->
+<!-- drag_order_model<-lmer(order~action.f*frequency+(1|ResponseId),drag_order_analysis.long.explore) -->
+<!-- summary(drag_order_model)  -->
+
+<!-- anova(drag_order_model) -->
+<!-- ``` -->
+
+### 2.2.6 Touch Order and Subjective Rank
+
++ X-axis is touch order (note: actions not touched at all are assigned a 6 here)  and Y axis is subjective rank.
+
+  +	Note on y-axis: Smaller numbers on the y-axis indicate that the action is ranked higher/more effective. Apologies if this is a bit confusing and I will revise..
+  
+  + Note on x-axis: Smaller numbers on the x-axis indicate that he action is touched earlier
+
+#### Action Untouced Coded as 6
+
+**Final Ranking**
+
+```{r}
+dat_long<-dat %>%
+      select(ResponseId, actions_11, actions_30, actions_32, actions_33, actions_34, actions_36) %>%
+      pivot_longer(
+        cols = starts_with("actions_"),
+        names_to = "action_id",  
+        values_to = "final_rank"     
+      )%>%
+      mutate(
+        action_id = str_extract(action_id, "\\d+")  # Extract only the numeric part
+      )%>%
+  mutate(
+         action.f=as.factor(case_when(
+    action_id==32 ~ "Vegetarian",
+    action_id==34 ~ "Car_free",
+    action_id==11 ~ "Meatless",
+    action_id==30 ~ "Vegan",
+    action_id==36 ~ "Hybrid_car",
+    action_id==33 ~ "Electric_car"
+  )))
+
+
+drag_order_analysis.long.coded6_FinalRank<-drag_order_analysis.long%>%
+  left_join(dat_long,by=c("ResponseId","action.f"))%>%
+  mutate( final_rank=7-final_rank)
+
+cor_values <- drag_order_analysis.long.coded6_FinalRank %>%
+  group_by(action.f) %>%
+  summarize(correlation = cor(order, final_rank, use = "complete.obs"),
+            p_value = cor.test(order, final_rank)$p.value)
+
+drag_order_analysis.long.coded6_FinalRank$action.f <- factor(
+  drag_order_analysis.long.coded6_FinalRank$action.f,
+  levels = c("Car_free", "Electric_car", "Hybrid_car", "Meatless", "Vegan", "Vegetarian")
+)
+drag_order_analysis.long.coded6_FinalRank <- drag_order_analysis.long.coded6_FinalRank %>%
+  left_join(cor_values, by = "action.f")
+ggplot(drag_order_analysis.long.coded6_FinalRank, aes(x = order, y = final_rank)) +
+  geom_jitter(alpha = 0.3, width = 0.2, height = 0.2) +
+  geom_smooth(method = "lm", se = F, color = "red") +  
+  facet_wrap(~action.f, scales = "free") +  
+  theme_minimal() +
+  labs(
+    x = "Touch Order",
+    y = "Subjective Rank (6=Most Effective)",
+    title = "",
+    caption = ""
+  ) +
+  scale_y_continuous(
+    limits = c(1, 6),  # Set y-axis range
+    breaks = seq(1, 6, 1)  # Set breaks at intervals of 1
+  ) +
+  scale_x_continuous(
+    limits = c(1, 6),  # Set y-axis range
+    breaks = seq(1, 6, 1)  # Set breaks at intervals of 1
+  ) +
+  geom_text(
+    data = cor_values,
+    aes(x = 2, y = 5.5, label = paste0("r = ", round(correlation, 2), "\n", "p = ", format(p_value, digits = 3))),
+    inherit.aes = FALSE,
+    size = 5,
+    color = "darkorange",
+    fontface = "bold"
+  )+
+  theme(
+    text = element_text(size = 14, face = "bold"),  #t
+    axis.title = element_text(size = 16, face = "bold"), 
+    axis.text = element_text(size = 12, face = "bold"),  
+    strip.text = element_text(size = 14, face = "bold")  
+  )
+
+
+```
+
+**Media Attribute Rating**
+
+```{r}
+# dat_long
+# test<-drag_order_analysis.long.coded6_AttrRating%>%
+#   left_join(dat_long,by=c("ResponseId","action_id","action.f"))
+# test
+# summary(lmer(final_rank~Media_rating*condition.f+(1|action.f)+(1|ResponseId),test))
+
+```
+
+* Ties are assigned the same rank
+
+```{r}
+
+media_heavy<-dat%>%filter(media>=5)%>%pull(ResponseId)
+
+# range(dat_long.media$Media_rank)
+
+drag_order_analysis.long.coded6_AttrRating<-drag_order_analysis.long%>%
+  left_join(dat_long.media,by=c("ResponseId","action.f"))
+
+cor_values <- drag_order_analysis.long.coded6_AttrRating %>%
+  group_by(action.f,condition.f) %>%
+  summarize(correlation = cor(order, Media_rank, use = "complete.obs"),
+            p_value = cor.test(order, Media_rank)$p.value,
+            n=n())%>%
+  ungroup()
+
+
+
+drag_order_analysis.long.coded6_AttrRating$action.f <- factor(
+  drag_order_analysis.long.coded6_AttrRating$action.f,
+  levels = c("Car_free", "Electric_car", "Hybrid_car", "Meatless", "Vegan", "Vegetarian")
+)
+drag_order_analysis.long.coded6_AttrRating <- drag_order_analysis.long.coded6_AttrRating %>%
+  left_join(cor_values, by = c("action.f","condition.f"))
+
+
+Hint_Intensity_plot<-ggplot(drag_order_analysis.long.coded6_AttrRating%>%filter(condition.f=="Hint_Intensity"), aes(x = order, y = Media_rank)) +
+  geom_jitter(alpha = 0.3, width = 0.2, height = 0.2) +
+  geom_smooth(method = "lm", se = F, color = "red") +  
+  facet_wrap(~action.f, scales = "free") +  
+  theme_minimal() +
+  labs(
+    x = "Touch Count",
+    y = "Media Attribute Rank (6=Highest)",
+    title = "Hint Intensity",
+    caption = ""
+  ) +
+  scale_y_continuous(
+    limits = c(1, 6),  # Set y-axis range
+    breaks = seq(1, 6, 1)  # Set breaks at intervals of 1
+  ) +
+  scale_x_continuous(
+    limits = c(1, 6),  # Set y-axis range
+    breaks = seq(1, 6, 1)  # Set breaks at intervals of 1
+  ) +
+  geom_text(
+    data = cor_values%>%filter(condition.f=="Hint_Intensity"),
+    aes(x = 2, y = 5, label = paste0("r = ", round(correlation, 2), "\n", "p = ", format(p_value, digits = 3))),
+    inherit.aes = FALSE,
+    size = 5,
+    color = "darkorange",
+    fontface = "bold"
+  )+
+  theme(
+    text = element_text(size = 14, face = "bold"),  #t
+    axis.title = element_text(size = 16, face = "bold"), 
+    axis.text = element_text(size = 12, face = "bold"),  
+    strip.text = element_text(size = 14, face = "bold")  
+  )
+Hint_Media_plot<-ggplot(drag_order_analysis.long.coded6_AttrRating%>%filter(condition.f=="Hint_Media"), aes(x = order, y = Media_rank)) +
+  geom_jitter(alpha = 0.3, width = 0.2, height = 0.2) +
+  geom_smooth(method = "lm", se = F, color = "red") +  
+  facet_wrap(~action.f, scales = "free") +  
+  theme_minimal() +
+  labs(
+    x = "Touch Count",
+    y = "Media Attribute Rank (6=Highest)",
+    title = "Hint Media",
+    caption = ""
+  ) +
+  scale_y_continuous(
+    limits = c(1, 6),  # Set y-axis range
+    breaks = seq(1, 6, 1)  # Set breaks at intervals of 1
+  ) +
+  scale_x_continuous(
+    limits = c(1, 6),  # Set y-axis range
+    breaks = seq(1, 6, 1)  # Set breaks at intervals of 1
+  ) +
+  geom_text(
+    data = cor_values%>%filter(condition.f=="Hint_Media"),
+    aes(x = 2, y = 5, label = paste0("r = ", round(correlation, 2), "\n", "p = ", format(p_value, digits = 3))),
+    inherit.aes = FALSE,
+    size = 5,
+    color = "darkorange",
+    fontface = "bold"
+  )+
+  theme(
+    text = element_text(size = 14, face = "bold"),  #t
+    axis.title = element_text(size = 16, face = "bold"), 
+    axis.text = element_text(size = 12, face = "bold"),  
+    strip.text = element_text(size = 14, face = "bold")  
+  )
+Hint_Media_plot/Hint_Intensity_plot
+```
+
+
+#### Jonas Coding
+
+```{r}
+
+order_max.SUBJ<-drag_order_analysis.long_JONAS%>%
+  left_join(drag_order_analysis%>%select(ResponseId,action.f,order),by=c("ResponseId","action.f"))%>%
+  left_join(drag_order_analysis%>%select(ResponseId,condition)%>%filter(!duplicated(ResponseId)),by=c("ResponseId"))%>%
+  group_by(ResponseId)%>%
+  summarize(max_order=max(order,na.rm = T))
+
+drag_order_analysis.long_JONAS.explore<-drag_order_analysis.long_JONAS%>%
+  left_join(drag_order_analysis%>%select(ResponseId,action.f,order),by=c("ResponseId","action.f"))%>%
+  left_join(drag_order_analysis%>%select(ResponseId,condition)%>%filter(!duplicated(ResponseId)),by=c("ResponseId"))%>%left_join(order_max.SUBJ,by="ResponseId")%>%
+  mutate(order = case_when(!is.na(order)~order,
+                           TRUE~max_order+1),
+  condition=case_when(
+    condition=="heuristic" ~ "Hint_Media",
+    TRUE ~ "Hint_Intensity"
+  ))
+
+drag_order_analysis.long_JONAS.explore<-drag_order_analysis.long_JONAS.explore%>%
+  left_join(dat_long,by=c("ResponseId","action.f"))%>%
+  mutate( final_rank=7-final_rank)
+
+cor_values <- drag_order_analysis.long_JONAS.explore %>%
+  group_by(action.f) %>%
+  summarize(correlation = cor(order, final_rank, use = "complete.obs"),
+            p_value = cor.test(order, final_rank)$p.value)
+
+drag_order_analysis.long_JONAS.explore$action.f <- factor(
+  drag_order_analysis.long_JONAS.explore$action.f,
+  levels = c("Car_free", "Electric_car", "Hybrid_car", "Meatless", "Vegan", "Vegetarian")
+)
+
+drag_order_analysis.long_JONAS.explore <- drag_order_analysis.long_JONAS.explore %>%
+  left_join(cor_values, by = "action.f")
+ggplot(drag_order_analysis.long_JONAS.explore, aes(x = order, y = final_rank)) +
+  geom_jitter(alpha = 0.3, width = 0.2, height = 0.2) +
+  geom_smooth(method = "lm", se = F, color = "red") +  
+  facet_wrap(~action.f, scales = "free") +  
+  theme_minimal() +
+  labs(
+    x = "Touch Order",
+    y = "Subjective Rank (6=Most Effective)",
+    title = "",
+    caption = ""
+  ) +
+  scale_y_continuous(
+    limits = c(1, 6),  # Set y-axis range
+    breaks = seq(1, 6, 1)  # Set breaks at intervals of 1
+  ) +
+  scale_x_continuous(
+    limits = c(1, 6),  # Set y-axis range
+    breaks = seq(1, 6, 1)  # Set breaks at intervals of 1
+  ) +
+  geom_text(
+    data = cor_values,
+    aes(x = 2, y = 5.5, label = paste0("r = ", round(correlation, 2), "\n", "p = ", format(p_value, digits = 3))),
+    inherit.aes = FALSE,
+    size = 5,
+    color = "darkorange",
+    fontface = "bold"
+  )+
+  theme(
+    text = element_text(size = 14, face = "bold"),  #t
+    axis.title = element_text(size = 16, face = "bold"), 
+    axis.text = element_text(size = 12, face = "bold"),  
+    strip.text = element_text(size = 14, face = "bold")  
+  )
+
+
+ # (6-max)(max+6)/2
+
+```
+
+**Media Attribute**
+
+```{r}
+drag_order_analysis.long_JONAS_AttrRating<-drag_order_analysis.long_JONAS%>%
+  left_join(drag_order_analysis%>%select(ResponseId,action.f,order),by=c("ResponseId","action.f"))%>%
+  left_join(drag_order_analysis%>%select(ResponseId,condition)%>%filter(!duplicated(ResponseId)),by=c("ResponseId"))%>%left_join(order_max.SUBJ,by="ResponseId")%>%
+  mutate(order = case_when(!is.na(order)~order,
+                           TRUE~max_order+1),
+  condition=case_when(
+    condition=="heuristic" ~ "Hint_Media",
+    TRUE ~ "Hint_Intensity"
+  ))%>%
+  left_join(dat_long.media,by=c("ResponseId","action.f"))
+
+cor_values <- drag_order_analysis.long_JONAS_AttrRating %>%
+  group_by(action.f,condition) %>%
+  summarize(correlation = cor(order, Media_rank, use = "complete.obs"),
+            p_value = cor.test(order, Media_rank)$p.value,
+            n=n())%>%
+  ungroup()
+
+
+
+drag_order_analysis.long_JONAS_AttrRating$action.f <- factor(
+  drag_order_analysis.long_JONAS_AttrRating$action.f,
+  levels = c("Car_free", "Electric_car", "Hybrid_car", "Meatless", "Vegan", "Vegetarian")
+)
+drag_order_analysis.long_JONAS_AttrRating <- drag_order_analysis.long_JONAS_AttrRating %>%
+  left_join(cor_values, by = c("action.f","condition"))
+
+
+Hint_Intensity_plot<-ggplot(drag_order_analysis.long_JONAS_AttrRating%>%filter(condition=="Hint_Intensity"), aes(x = order, y = Media_rank)) +
+  geom_jitter(alpha = 0.3, width = 0.2, height = 0.2) +
+  geom_smooth(method = "lm", se = F, color = "red") +  
+  facet_wrap(~action.f, scales = "free") +  
+  theme_minimal() +
+  labs(
+    x = "Touch Count",
+    y = "Media Attribute Rank (6=Highest)",
+    title = "Hint Intensity",
+    caption = ""
+  ) +
+  scale_y_continuous(
+    limits = c(1, 6),  # Set y-axis range
+    breaks = seq(1, 6, 1)  # Set breaks at intervals of 1
+  ) +
+  scale_x_continuous(
+    limits = c(1, 6),  # Set y-axis range
+    breaks = seq(1, 6, 1)  # Set breaks at intervals of 1
+  ) +
+  geom_text(
+    data = cor_values%>%filter(condition=="Hint_Intensity"),
+    aes(x = 2, y = 5, label = paste0("r = ", round(correlation, 2), "\n", "p = ", format(p_value, digits = 3))),
+    inherit.aes = FALSE,
+    size = 5,
+    color = "darkorange",
+    fontface = "bold"
+  )+
+  theme(
+    text = element_text(size = 14, face = "bold"),  #t
+    axis.title = element_text(size = 16, face = "bold"), 
+    axis.text = element_text(size = 12, face = "bold"),  
+    strip.text = element_text(size = 14, face = "bold")  
+  )
+Hint_Media_plot<-ggplot(drag_order_analysis.long_JONAS_AttrRating%>%filter(condition=="Hint_Media"), aes(x = order, y = Media_rank)) +
+  geom_jitter(alpha = 0.3, width = 0.2, height = 0.2) +
+  geom_smooth(method = "lm", se = F, color = "red") +  
+  facet_wrap(~action.f, scales = "free") +  
+  theme_minimal() +
+  labs(
+    x = "Touch Count",
+    y = "Media Attribute Rank (6=Highest)",
+    title = "Hint Media",
+    caption = ""
+  ) +
+  scale_y_continuous(
+    limits = c(1, 6),  # Set y-axis range
+    breaks = seq(1, 6, 1)  # Set breaks at intervals of 1
+  ) +
+  scale_x_continuous(
+    limits = c(1, 6),  # Set y-axis range
+    breaks = seq(1, 6, 1)  # Set breaks at intervals of 1
+  ) +
+  geom_text(
+    data = cor_values%>%filter(condition=="Hint_Media"),
+    aes(x = 2, y = 5, label = paste0("r = ", round(correlation, 2), "\n", "p = ", format(p_value, digits = 3))),
+    inherit.aes = FALSE,
+    size = 5,
+    color = "darkorange",
+    fontface = "bold"
+  )+
+  theme(
+    text = element_text(size = 14, face = "bold"),  #t
+    axis.title = element_text(size = 16, face = "bold"), 
+    axis.text = element_text(size = 12, face = "bold"),  
+    strip.text = element_text(size = 14, face = "bold")  
+  )
+Hint_Media_plot/Hint_Intensity_plot
+```
+
+
+#### Jonas_Eric Coding
+
+```{r}
+drag_order_analysis.long_JONAS_Eric.explore<-drag_order_analysis.long_JONAS%>%
+  left_join(drag_order_analysis%>%select(ResponseId,action.f,order),by=c("ResponseId","action.f"))%>%
+  left_join(drag_order_analysis%>%select(ResponseId,condition)%>%filter(!duplicated(ResponseId)),by=c("ResponseId"))%>%left_join(order_max.SUBJ,by="ResponseId")%>%
+  mutate(order = case_when(!is.na(order)~order,
+                           TRUE~(6+max_order+1)/2),
+  condition=case_when(
+    condition=="heuristic" ~ "Hint_Media",
+    TRUE ~ "Hint_Intensity"
+  ))
+
+drag_order_analysis.long_JONAS_Eric.explore<-drag_order_analysis.long_JONAS_Eric.explore%>%
+  left_join(dat_long,by=c("ResponseId","action.f"))%>%
+  mutate( final_rank=7-final_rank)
+
+cor_values <- drag_order_analysis.long_JONAS_Eric.explore %>%
+  group_by(action.f) %>%
+  summarize(correlation = cor(order, final_rank, use = "complete.obs"),
+            p_value = cor.test(order, final_rank)$p.value)
+
+drag_order_analysis.long_JONAS_Eric.explore$action.f <- factor(
+  drag_order_analysis.long_JONAS_Eric.explore$action.f,
+  levels = c("Car_free", "Electric_car", "Hybrid_car", "Meatless", "Vegan", "Vegetarian")
+)
+
+drag_order_analysis.long_JONAS_Eric.explore <- drag_order_analysis.long_JONAS_Eric.explore %>%
+  left_join(cor_values, by = "action.f")
+ggplot(drag_order_analysis.long_JONAS_Eric.explore, aes(x = order, y = final_rank)) +
+  geom_jitter(alpha = 0.3, width = 0.2, height = 0.2) +
+  geom_smooth(method = "lm", se = F, color = "red") +  
+  facet_wrap(~action.f, scales = "free") +  
+  theme_minimal() +
+  labs(
+    x = "Touch Order",
+    y = "Subjective Rank (6=Most Effective)",
+    title = "",
+    caption = ""
+  ) +
+  scale_y_continuous(
+    limits = c(1, 6),  # Set y-axis range
+    breaks = seq(1, 6, 1)  # Set breaks at intervals of 1
+  ) +
+  scale_x_continuous(
+    limits = c(1, 6),  # Set y-axis range
+    breaks = seq(1, 6, 1)  # Set breaks at intervals of 1
+  ) +
+  geom_text(
+    data = cor_values,
+    aes(x = 2, y = 5.5, label = paste0("r = ", round(correlation, 2), "\n", "p = ", format(p_value, digits = 3))),
+    inherit.aes = FALSE,
+    size = 5,
+    color = "darkorange",
+    fontface = "bold"
+  )+
+  theme(
+    text = element_text(size = 14, face = "bold"),  #t
+    axis.title = element_text(size = 16, face = "bold"), 
+    axis.text = element_text(size = 12, face = "bold"),  
+    strip.text = element_text(size = 14, face = "bold")  
+  )
+
+```
+
+**Media Rank**
+
+```{r}
+drag_order_analysis.long_JONAS_Eric_AttrRating<-drag_order_analysis.long_JONAS%>%
+  left_join(drag_order_analysis%>%select(ResponseId,action.f,order),by=c("ResponseId","action.f"))%>%
+  left_join(drag_order_analysis%>%select(ResponseId,condition)%>%filter(!duplicated(ResponseId)),by=c("ResponseId"))%>%left_join(order_max.SUBJ,by="ResponseId")%>%
+  mutate(order = case_when(!is.na(order)~order,
+                           TRUE~(6+max_order+1)/2),
+  condition=case_when(
+    condition=="heuristic" ~ "Hint_Media",
+    TRUE ~ "Hint_Intensity"
+  ))%>%
+  left_join(dat_long.media,by=c("ResponseId","action.f"))
+
+cor_values <- drag_order_analysis.long_JONAS_Eric_AttrRating %>%
+  group_by(action.f,condition) %>%
+  summarize(correlation = cor(order, Media_rank, use = "complete.obs"),
+            p_value = cor.test(order, Media_rank)$p.value,
+            n=n())%>%
+  ungroup()
+
+
+
+drag_order_analysis.long_JONAS_Eric_AttrRating$action.f <- factor(
+  drag_order_analysis.long_JONAS_Eric_AttrRating$action.f,
+  levels = c("Car_free", "Electric_car", "Hybrid_car", "Meatless", "Vegan", "Vegetarian")
+)
+drag_order_analysis.long_JONAS_Eric_AttrRating <- drag_order_analysis.long_JONAS_Eric_AttrRating %>%
+  left_join(cor_values, by = c("action.f","condition"))
+
+
+Hint_Intensity_plot<-ggplot(drag_order_analysis.long_JONAS_Eric_AttrRating%>%filter(condition=="Hint_Intensity"), aes(x = order, y = Media_rank)) +
+  geom_jitter(alpha = 0.3, width = 0.2, height = 0.2) +
+  geom_smooth(method = "lm", se = F, color = "red") +  
+  facet_wrap(~action.f, scales = "free") +  
+  theme_minimal() +
+  labs(
+    x = "Touch Count",
+    y = "Media Attribute Rank (6=Highest)",
+    title = "Hint Intensity",
+    caption = ""
+  ) +
+  scale_y_continuous(
+    limits = c(1, 6),  # Set y-axis range
+    breaks = seq(1, 6, 1)  # Set breaks at intervals of 1
+  ) +
+  scale_x_continuous(
+    limits = c(1, 6),  # Set y-axis range
+    breaks = seq(1, 6, 1)  # Set breaks at intervals of 1
+  ) +
+  geom_text(
+    data = cor_values%>%filter(condition=="Hint_Intensity"),
+    aes(x = 2, y = 5, label = paste0("r = ", round(correlation, 2), "\n", "p = ", format(p_value, digits = 3))),
+    inherit.aes = FALSE,
+    size = 5,
+    color = "darkorange",
+    fontface = "bold"
+  )+
+  theme(
+    text = element_text(size = 14, face = "bold"),  #t
+    axis.title = element_text(size = 16, face = "bold"), 
+    axis.text = element_text(size = 12, face = "bold"),  
+    strip.text = element_text(size = 14, face = "bold")  
+  )
+Hint_Media_plot<-ggplot(drag_order_analysis.long_JONAS_Eric_AttrRating%>%filter(condition=="Hint_Media"), aes(x = order, y = Media_rank)) +
+  geom_jitter(alpha = 0.3, width = 0.2, height = 0.2) +
+  geom_smooth(method = "lm", se = F, color = "red") +  
+  facet_wrap(~action.f, scales = "free") +  
+  theme_minimal() +
+  labs(
+    x = "Touch Count",
+    y = "Media Attribute Rank (6=Highest)",
+    title = "Hint Media",
+    caption = ""
+  ) +
+  scale_y_continuous(
+    limits = c(1, 6),  # Set y-axis range
+    breaks = seq(1, 6, 1)  # Set breaks at intervals of 1
+  ) +
+  scale_x_continuous(
+    limits = c(1, 6),  # Set y-axis range
+    breaks = seq(1, 6, 1)  # Set breaks at intervals of 1
+  ) +
+  geom_text(
+    data = cor_values%>%filter(condition=="Hint_Media"),
+    aes(x = 2, y = 5, label = paste0("r = ", round(correlation, 2), "\n", "p = ", format(p_value, digits = 3))),
+    inherit.aes = FALSE,
+    size = 5,
+    color = "darkorange",
+    fontface = "bold"
+  )+
+  theme(
+    text = element_text(size = 14, face = "bold"),  #t
+    axis.title = element_text(size = 16, face = "bold"), 
+    axis.text = element_text(size = 12, face = "bold"),  
+    strip.text = element_text(size = 14, face = "bold")  
+  )
+Hint_Media_plot/Hint_Intensity_plot
+
+
+
+dragCount_analysis.long_explore_intial<-drag_order_analysis.long_JONAS_Eric_AttrRating%>%
+  left_join(intial_position,by=c("ResponseId","action.f","action_id"))%>%
+  left_join(dat_long.media,by=c("ResponseId","action.f","action_id"))
+
+
+cor(dragCount_analysis.long_explore_intial$initial_position,dragCount_analysis.long_explore_intial$order)
+
+
+drag_nunmber_model_ATTN_DOSE<-lmer(order~initial_position*Media_rating.x*action.f+(1|ResponseId)+(1|action.f),dragCount_analysis.long_explore_intial%>%filter(condition=="Hint_Media"))
+summary(drag_nunmber_model_ATTN_DOSE)
+anova(drag_nunmber_model_ATTN_DOSE)
+
+
+drag_nunmber_model_ATTN_DOSE<-lm(order~initial_position*Media_rating.x,dragCount_analysis.long_explore_intial%>%filter(action.f=="Vegetarian"))
+summary(drag_nunmber_model_ATTN_DOSE)
+anova(drag_nunmber_model_ATTN_DOSE)
+```
+
+
+#### Action Untouched Dropped 
+
+```{r}
+drag_order_analysis.long_NA.explore<-drag_order_analysis.long_NA%>%
+  left_join(drag_order_analysis%>%select(ResponseId,action.f,order),by=c("ResponseId","action.f"))%>%
+  left_join(drag_order_analysis%>%select(ResponseId,condition)%>%filter(!duplicated(ResponseId)),by=c("ResponseId"))%>%
+  mutate(order = case_when(!is.na(order)~order,
+                           TRUE~NA),
+  condition=case_when(
+    condition=="heuristic" ~ "Hint_Media",
+    TRUE ~ "Hint_Intensity"
+  ))%>%
+  filter(!is.na(order))
+
+
+
+drag_order_analysis.long_NA.explore<-drag_order_analysis.long_NA.explore%>%
+  left_join(dat_long,by=c("ResponseId","action.f"))%>%
+  mutate( final_rank=7-final_rank)
+
+cor_values <- drag_order_analysis.long_NA.explore %>%
+  group_by(action.f) %>%
+  summarize(correlation = cor(order, final_rank, use = "complete.obs"),
+            p_value = cor.test(order, final_rank)$p.value,
+            p_value=round(p_value,3))
+
+drag_order_analysis.long_NA.explore$action.f <- factor(
+  drag_order_analysis.long_NA.explore$action.f,
+  levels = c("Car_free", "Electric_car", "Hybrid_car", "Meatless", "Vegan", "Vegetarian")
+)
+drag_order_analysis.long_NA.explore <- drag_order_analysis.long_NA.explore %>%
+  left_join(cor_values, by = "action.f")
+ggplot(drag_order_analysis.long_NA.explore, aes(x = order, y = final_rank)) +
+  geom_jitter(alpha = 0.3, width = 0.2, height = 0.2) +
+  geom_smooth(method = "lm", se = F, color = "red") +  
+  facet_wrap(~action.f, scales = "free") +  
+  theme_minimal() +
+  labs(
+    x = "Touch Order",
+    y = "Subjective Rank (6=Most Effective)",
+    title = "",
+    caption = ""
+  ) +
+  scale_y_continuous(
+    limits = c(1, 6),  # Set y-axis range
+    breaks = seq(1, 6, 1)  # Set breaks at intervals of 1
+  ) +
+  scale_x_continuous(
+    limits = c(1, 6),  # Set y-axis range
+    breaks = seq(1, 6, 1)  # Set breaks at intervals of 1
+  ) +
+  geom_text(
+    data = cor_values,
+    aes(x = 2, y = 5.5, label = paste0("r = ", round(correlation, 2), "\n", "p = ", format(p_value, digits = 3))),
+    inherit.aes = FALSE,
+    size = 5,
+    color = "darkorange",
+    fontface = "bold"
+  )+
+  theme(
+    text = element_text(size = 14, face = "bold"),  #t
+    axis.title = element_text(size = 16, face = "bold"), 
+    axis.text = element_text(size = 12, face = "bold"),  
+    strip.text = element_text(size = 14, face = "bold")  
+  )
+# nrow(drag_order_analysis.long.explore)-nrow(drag_order_analysis.long_NA)
+
+
+
+
+intial_position<-intial_position%>%
+  mutate(action.f=case_when(action_id==32 ~ "Vegetarian",
+    action_id==34 ~ "Car_free",
+    action_id==11 ~ "Meatless",
+    action_id==30 ~ "Vegan",
+    action_id==36 ~ "Hybrid_car",
+    action_id==33 ~ "Electric_car"))
+  
+dragCount_analysis.long_explore_intial<-drag_order_analysis.long_NA.explore%>%
+  left_join(intial_position,by=c("ResponseId","action.f","action_id"))%>%
+  left_join(dat_long.media,by=c("ResponseId","action.f","action_id"))
+
+
+cor(dragCount_analysis.long_explore_intial$initial_position,dragCount_analysis.long_explore_intial$order)
+
+
+drag_nunmber_model_ATTN_DOSE<-lmer(order~initial_position*Media_rating*action.f+(1|ResponseId)+(1|action.f),dragCount_analysis.long_explore_intial%>%filter(condition=="Hint_Media"))
+summary(drag_nunmber_model_ATTN_DOSE)
+anova(drag_nunmber_model_ATTN_DOSE)
+
+
+drag_nunmber_model_ATTN_DOSE<-lm(order~initial_position*Media_rating,dragCount_analysis.long_explore_intial%>%filter(action.f=="Electric_car"))
+summary(drag_nunmber_model_ATTN_DOSE)
+anova(drag_nunmber_model_ATTN_DOSE)
+```
+
+**Media Rank**
+
+```{r}
+drag_order_analysis.long_NA_AttrRating<-drag_order_analysis.long_NA%>%
+  left_join(drag_order_analysis%>%select(ResponseId,action.f,order),by=c("ResponseId","action.f"))%>%
+  left_join(drag_order_analysis%>%select(ResponseId,condition)%>%filter(!duplicated(ResponseId)),by=c("ResponseId"))%>%left_join(order_max.SUBJ,by="ResponseId")%>%
+  mutate(order = case_when(!is.na(order)~order,
+                           TRUE~NA),
+  condition=case_when(
+    condition=="heuristic" ~ "Hint_Media",
+    TRUE ~ "Hint_Intensity"
+  ))%>%
+  left_join(dat_long.media,by=c("ResponseId","action.f"))%>%
+  filter(!is.na(order))
+
+cor_values <- drag_order_analysis.long_NA_AttrRating %>%
+  group_by(action.f,condition) %>%
+  summarize(correlation = cor(order, Media_rank, use = "complete.obs"),
+            p_value = cor.test(order, Media_rank)$p.value,
+            n=n())%>%
+  ungroup()
+
+
+
+drag_order_analysis.long_NA_AttrRating$action.f <- factor(
+  drag_order_analysis.long_NA_AttrRating$action.f,
+  levels = c("Car_free", "Electric_car", "Hybrid_car", "Meatless", "Vegan", "Vegetarian")
+)
+drag_order_analysis.long_NA_AttrRating <- drag_order_analysis.long_NA_AttrRating %>%
+  left_join(cor_values, by = c("action.f","condition"))
+
+
+Hint_Intensity_plot<-ggplot(drag_order_analysis.long_NA_AttrRating%>%filter(condition=="Hint_Intensity"), aes(x = order, y = Media_rank)) +
+  geom_jitter(alpha = 0.3, width = 0.2, height = 0.2) +
+  geom_smooth(method = "lm", se = F, color = "red") +  
+  facet_wrap(~action.f, scales = "free") +  
+  theme_minimal() +
+  labs(
+    x = "Touch Count",
+    y = "Media Attribute Rank (6=Highest)",
+    title = "Hint Intensity",
+    caption = ""
+  ) +
+  scale_y_continuous(
+    limits = c(1, 6),  # Set y-axis range
+    breaks = seq(1, 6, 1)  # Set breaks at intervals of 1
+  ) +
+  scale_x_continuous(
+    limits = c(1, 6),  # Set y-axis range
+    breaks = seq(1, 6, 1)  # Set breaks at intervals of 1
+  ) +
+  geom_text(
+    data = cor_values%>%filter(condition=="Hint_Intensity"),
+    aes(x = 2, y = 5, label = paste0("r = ", round(correlation, 2), "\n", "p = ", format(p_value, digits = 3))),
+    inherit.aes = FALSE,
+    size = 5,
+    color = "darkorange",
+    fontface = "bold"
+  )+
+  theme(
+    text = element_text(size = 14, face = "bold"),  #t
+    axis.title = element_text(size = 16, face = "bold"), 
+    axis.text = element_text(size = 12, face = "bold"),  
+    strip.text = element_text(size = 14, face = "bold")  
+  )
+Hint_Media_plot<-ggplot(drag_order_analysis.long_NA_AttrRating%>%filter(condition=="Hint_Media"), aes(x = order, y = Media_rank)) +
+  geom_jitter(alpha = 0.3, width = 0.2, height = 0.2) +
+  geom_smooth(method = "lm", se = F, color = "red") +  
+  facet_wrap(~action.f, scales = "free") +  
+  theme_minimal() +
+  labs(
+    x = "Touch Count",
+    y = "Media Attribute Rank (6=Highest)",
+    title = "Hint Media",
+    caption = ""
+  ) +
+  scale_y_continuous(
+    limits = c(1, 6),  # Set y-axis range
+    breaks = seq(1, 6, 1)  # Set breaks at intervals of 1
+  ) +
+  scale_x_continuous(
+    limits = c(1, 6),  # Set y-axis range
+    breaks = seq(1, 6, 1)  # Set breaks at intervals of 1
+  ) +
+  geom_text(
+    data = cor_values%>%filter(condition=="Hint_Media"),
+    aes(x = 2, y = 5, label = paste0("r = ", round(correlation, 2), "\n", "p = ", format(p_value, digits = 3))),
+    inherit.aes = FALSE,
+    size = 5,
+    color = "darkorange",
+    fontface = "bold"
+  )+
+  theme(
+    text = element_text(size = 14, face = "bold"),  #t
+    axis.title = element_text(size = 16, face = "bold"), 
+    axis.text = element_text(size = 12, face = "bold"),  
+    strip.text = element_text(size = 14, face = "bold")  
+  )
+Hint_Media_plot/Hint_Intensity_plot
+
+# 89 and 97 ; 100 and 98
+```
+
+```{r}
+test <- test %>%
+  rowwise() %>%
+  mutate(action_moved_distance = get(paste0("distance_", action_moved), envir = as.environment(cur_data()))) %>%
+  ungroup()%>%
+  mutate(action_moved_distance.abs=abs(action_moved_distance))
+
+test_test<-test%>%
+  filter(step!=0)
+
+test_test<-test_test%>%
+  left_join(order_max.SUBJ,by="ResponseId")%>%
+  filter(!is.na(max_order))%>%
+  mutate(
+    test=max_order-step+1,
+    action_moved_distance_order=action_moved_distance*test,
+    distance_order_32=distance_32*test,
+    distance_order_34=distance_34*test,
+    distance_order_11=distance_11*test,
+    distance_order_30=distance_30*test,
+    distance_order_36=distance_36*test,
+    distance_order_33=distance_33*test)
+test_test.group<-test_test%>%
+  group_by(condition,ResponseId)%>%
+  summarise(distance_sum_32=sum(distance_order_32),
+         distance_sum_34=sum(distance_order_34),
+         distance_sum_11=sum(distance_order_11),
+         distance_sum_30=sum(distance_order_30),
+         distance_sum_36=sum(distance_order_36),
+         distance_sum_33=sum(distance_order_33))%>%
+  ungroup()
+test.group_long <- test_test.group %>%
+  pivot_longer(
+    cols = starts_with("distance_sum_"), # Select all distance_sum_ columns
+    names_to = "action_id", 
+    values_to = "distance_sum_"
+  ) %>%
+  mutate(action_id = str_remove(action_id, "distance_sum_"))
+
+test.group_long<- test.group_long%>%
+  left_join(dat_long,by=c("ResponseId","action_id"))%>%
+  mutate(
+         action.f=as.factor(case_when(
+    action_id==32 ~ "Vegetarian",
+    action_id==34 ~ "Car_free",
+    action_id==11 ~ "Meatless",
+    action_id==30 ~ "Vegan",
+    action_id==36 ~ "Hybrid_car",
+    action_id==33 ~ "Electric_car"
+  )))%>%
+  left_join(dat_long.media%>%select(ResponseId,action.f,Media_rank),by=c("ResponseId","action.f"))
+
+test.group_long_media<-test.group_long%>%
+  filter(condition=="heuristic")
+
+test<-lmer(distance_sum_~Media_rank*action.f+(1|ResponseId)+(1|action.f),test.group_long_media)
+summary(test)
+anova(test)
+
+
+
+```
+
+```{r}
+
+```
+

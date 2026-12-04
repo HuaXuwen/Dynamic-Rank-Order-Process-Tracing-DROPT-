@@ -1,0 +1,360 @@
+---
+title: "Drag and Drop Lottery Study Simulation --- Sensitivity Analysis"
+date: "`r format(Sys.time(), '%d %B, %Y')`"
+output:
+  html_document:
+    df_print: paged
+    toc: true
+    toc_depth: 4
+    toc_float:
+      collapsed: true
+    code_folding: hide
+---
+
+
+# Setup
+
+```{r setup, include = FALSE}
+rm(list = ls())
+
+library(tidyverse)   # dplyr, tidyr, tibble, ggplot2, purrr
+library(ordinal)     # clmm()
+
+select <- dplyr::select
+
+knitr::opts_chunk$set(message = FALSE, warning = FALSE)
+```
+
+# Drag and Drop Simulation
+
+## Preliminaries
+
+We simulate data for 100 participants, each ranking 6 lottery items. Each lottery is defined by a probability of winning and an amount to win. Because the expected values  were designed to be similar across options ($2.8), the two attributes are highly negatively correlated (-0.74; see below). This makes model estimation challenging. We would like to introduce jitter to these attributes at the individual participant level to reduce this correlation, while maintaining similar EVs when aggregating across individual. We also aim to avoid dominance among options presented to each participant.
+
+* Four Simulated Datasets (100 participants; 600 rows in total)
+  + **Original design**: No jitter added; serves as a benchmark for model estimation. In this version, the two attributes—probability and amount—are highly negatively correlated (r = –0.74).
+  + **Bounded jitter**: Random noise is added to both attributes (probability and amount), drawn from a uniform distribution, with upper bounds chosen to preserve the original rank order for each attribute. This ensures that no dominance relationships are introduced across lotteries. 
+    + Each attribute is displayed in the format:
+      + X ± (≤ Y)
+      + Where:
+        + X is the original attribute value (i.e., probability or amount),
+        + Y is the maximum jitter range allowed (i.e., the uniform jitter was drawn from ±Y).
+        + For example, 94 ± (≤ 5) indicates the original 94% probability may vary between 89% and 99% for different participants.
+        + 2.90 ± (≤ 1.25) indicates the amount can vary between 1.65 and 4.15.
+        + These bounded jitters were chosen to preserve the rank order of lotteries within each attribute.
+
+## Results
+
+### Recover Parameters
+
+#### Rank by Preference Tasks
+
+* Heterogenous Preferences
+
+```{r settings}
+# CLMM recovery simulation: continuous heterogeneous preferences, bounded jitter only.
+# -----------------------------
+# 1. Basic settings
+# -----------------------------
+
+probability <- c(5, 9, 17, 29, 54, 94)
+amount <- c(56.7, 31.5, 17.5, 9.7, 5.4, 2.9)
+
+n_participants <- 100
+n_items <- 6
+
+# Use 10 for quick testing; use 100 for final/stable results
+n_sims <- 100
+
+seeds <- 1:n_sims
+
+# Approximate noise conditions
+# Higher SNR = cleaner data
+snr_values <- c(1, 0.667, 0.429)
+
+# Bounded jitter only
+bounded_jitter <- list(
+  prob = c(2, 2, 6, 6, 18, 5),
+  amt  = c(15.95, 9.25, 4.75, 3.05, 1.25, 1.25)
+)
+
+jitter_vals <- function(base, range, id) {
+  base + runif(length(base), -1, 1) * range[id]
+}
+```
+
+### Attribute correlation and expected values
+
+```{r attribute-check}
+# Reproduces the -0.74 correlation and ~$2.8 expected values referenced in Preliminaries.
+design <- tibble(
+  lottery     = 1:n_items,
+  probability = probability,
+  amount      = amount
+) %>%
+  mutate(EV = probability / 100 * amount)
+
+design
+cor(probability, amount)   # ~ -0.74
+```
+
+### Simulate one ranked dataset
+
+```{r simulate-fn}
+# -----------------------------
+# 2. Simulate one ranked dataset
+# -----------------------------
+
+simulate_one_rank_dataset <- function(sim_id, snr_target, seed = NULL) {
+  
+  if (!is.null(seed)) set.seed(seed)
+  
+  # Participant x item grid
+  df_sim <- expand_grid(
+    ResponseId = factor(1:n_participants),
+    bet_label = factor(1:n_items)
+  ) %>%
+    mutate(
+      lottery_id = as.integer(as.character(bet_label)),
+      base_prob = probability[lottery_id],
+      base_amt  = amount[lottery_id],
+      
+      # Apply bounded jitter
+      prob_jit = jitter_vals(base_prob, bounded_jitter$prob, lottery_id),
+      amt_jit  = jitter_vals(base_amt, bounded_jitter$amt, lottery_id),
+      
+      # Standardized predictors, matching empirical model
+      set1_prob.z = as.numeric(scale(prob_jit)),
+      set1_amt.z  = as.numeric(scale(amt_jit))
+    )
+  
+  # Continuous heterogeneous preferences
+  # beta_amt_true ranges from 0 to 1
+  # beta_prob_true is the complement
+  participant_pref <- tibble(
+  ResponseId = factor(1:n_participants),
+  beta_amt_true = runif(n_participants, min = 0, max = 1)
+) %>%
+  mutate(
+    beta_prob_true = 1 - beta_amt_true,
+    true_relative_weight = beta_amt_true - beta_prob_true
+  )
+
+  item_re <- tibble(
+    bet_label = factor(1:n_items),
+    item_intercept = rnorm(n_items, mean = 0, sd = sqrt(0.1)) # moderate item specific random effect, relative to participant betas for amt/prob preferences.
+  )
+  
+  df_sim <- df_sim %>%
+    left_join(participant_pref, by = "ResponseId") %>%
+    left_join(item_re, by = "bet_label")
+  
+  # Generate latent utility
+  signal <- with(
+  df_sim,
+  beta_amt_true * set1_amt.z +
+    beta_prob_true * set1_prob.z +
+    item_intercept
+) # Participant random intercept mostly does not matter for within-person ranks, because it shifts all items for the same person equally.
+  
+  # Add noise based on SNR
+  noise_sd <- sqrt(var(signal) / snr_target)
+  
+  df_sim <- df_sim %>%
+    mutate(
+      latent_value = signal + rnorm(n(), mean = 0, sd = noise_sd)
+    )
+  
+  # Convert latent utility to rank
+  # set1_rank.r: 1 = best, 6 = worst
+  # set1_rank_pref: 6 = best, 1 = worst
+  # This flipped rank makes the CLMM coefficient direction easier to interpret
+  df_sim <- df_sim %>%
+    group_by(ResponseId) %>%
+    mutate(
+      set1_rank.r = rank(-latent_value, ties.method = "random"), # randomly assign if tied.
+      set1_rank_pref = 7 - set1_rank.r
+    ) %>%
+    ungroup() %>%
+    mutate(
+      set1_rank_pref = factor(
+        set1_rank_pref,
+        levels = 1:6,
+        ordered = TRUE
+      ),
+      sim_id = sim_id,
+      snr = snr_target
+    )
+  
+  return(df_sim)
+}
+```
+
+### Fit CLMM and extract recovery correlations
+
+```{r fit-fn}
+# -----------------------------
+# 3. Fit CLMM and extract recovery correlation
+# -----------------------------
+
+fit_and_get_cor <- function(df_sim) {
+  
+  fit <- tryCatch(
+    clmm(
+      set1_rank_pref ~ set1_prob.z + set1_amt.z +
+        (1 | bet_label) +
+        (set1_prob.z + set1_amt.z | ResponseId),
+      data = df_sim
+    ),
+    error = function(e) NULL
+  )
+  
+  if (is.null(fit)) {
+    return(tibble(
+      sim_id = unique(df_sim$sim_id),
+      snr = unique(df_sim$snr),
+      r_amt = NA_real_,
+      r_prob = NA_real_,
+      r_relative = NA_real_
+    ))
+  }
+  
+  # Fixed effects
+  fixed <- coef(fit)
+  fixed_amt <- fixed["set1_amt.z"]
+  fixed_prob <- fixed["set1_prob.z"]
+  
+  # Participant random effects
+  ranef_participant <- ranef(fit)$ResponseId %>%
+    as.data.frame() %>%
+    rownames_to_column("ResponseId") %>%
+    mutate(ResponseId = factor(ResponseId))
+  
+  # True participant-level preferences
+  participant_truth <- df_sim %>%
+    distinct(
+      ResponseId,
+      beta_amt_true,
+      beta_prob_true,
+      true_relative_weight
+    )
+  
+  # Recovered participant-specific slopes
+  participant_recovery <- ranef_participant %>%
+    left_join(participant_truth, by = "ResponseId") %>%
+    mutate(
+      recovered_amt_slope = fixed_amt + `set1_amt.z`,
+      recovered_prob_slope = fixed_prob + `set1_prob.z`,
+      recovered_relative_weight = recovered_amt_slope - recovered_prob_slope
+    )
+  
+  tibble(
+    sim_id = unique(df_sim$sim_id),
+    snr = unique(df_sim$snr),
+    
+    r_amt = cor(
+      participant_recovery$recovered_amt_slope,
+      participant_recovery$beta_amt_true,
+      use = "complete.obs"
+    ),
+    
+    r_prob = cor(
+      participant_recovery$recovered_prob_slope,
+      participant_recovery$beta_prob_true,
+      use = "complete.obs"
+    ),
+    
+    r_relative = cor(
+      participant_recovery$recovered_relative_weight,
+      participant_recovery$true_relative_weight,
+      use = "complete.obs"
+    )
+  )
+}
+```
+
+### Run simulations
+
+```{r run-sims}
+# cor_results <- list()
+# counter <- 1
+# 
+# total_sims <- length(snr_values) * n_sims
+# 
+# for (snr_index in seq_along(snr_values)) {
+#   
+#   snr_target <- snr_values[snr_index]
+#   
+#   for (i in seq_len(n_sims)) {
+#     
+#     cat(
+#       "Running simulation", counter, "of", total_sims,
+#       "| SNR =", snr_target,
+#       "| within condition =", i, "of", n_sims,
+#       "\n"
+#     )
+#     flush.console()
+#     
+#     df_sim <- simulate_one_rank_dataset(
+#       sim_id = i,
+#       snr_target = snr_target,
+#       seed = seeds[i]
+#     )
+#     
+#     cor_results[[counter]] <- fit_and_get_cor(df_sim)
+#     counter <- counter + 1
+#   }
+# }
+# 
+# cor_results <- bind_rows(cor_results)
+# 
+# cat("Completed all", total_sims, "simulations.\n")
+# flush.console()
+# 
+# cor_results
+
+## Save Results 08/02/2026
+# readr::write_csv(cor_results, "cor_results.csv")
+# saveRDS(cor_results, "cor_results.rds")
+# Load previously saved results
+cor_results <- readRDS("cor_results.rds")
+```
+
+### Recovery correlations by R-squared condition
+
+```{r summary}
+# -----------------------------
+# 5. Summarize recovery correlations
+# -----------------------------
+
+cor_summary <- cor_results %>%
+  mutate(
+    R2_approx = case_when(
+      snr == 1 ~ 0.50,
+      snr == 0.667 ~ 0.40,
+      snr == 0.429 ~ 0.30,
+      TRUE ~ NA_real_
+    )
+  ) %>%
+  group_by(R2_approx) %>%
+  summarise(
+    mean_r_amt = mean(r_amt, na.rm = TRUE),
+    mean_r_prob = mean(r_prob, na.rm = TRUE),
+    mean_r_relative = mean(r_relative, na.rm = TRUE),
+    median_r_relative = median(r_relative, na.rm = TRUE),
+    n_successful = sum(!is.na(r_relative)),
+    .groups = "drop"
+  ) %>%
+  arrange(R2_approx)
+
+cor_summary
+
+```
+
+
+
+# Reproducibility
+
+```{r session-info}
+sessionInfo()
+```

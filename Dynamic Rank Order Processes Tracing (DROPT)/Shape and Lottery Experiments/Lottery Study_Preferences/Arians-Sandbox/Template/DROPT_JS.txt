@@ -1,0 +1,123 @@
+Qualtrics.SurveyEngine.addOnload(function() {
+  // Initialize the change count and change process variables
+  let RankCount = 0;
+  let startTime = new Date().getTime();  // Record the time when the page loads
+  let RankProcess = '{0; ' + getCurrentOrder().join(",") + '}';  // Record initial order at page load
+  let RankProcess_all = '{0; ' + getCurrentOrder().join(",") + '}';  // Record initial order at page load without delay
+  let Submitted = 0;
+  
+  // Variables to track mouse down and up times
+  let mouseDownTime = null;
+  let mouseUpTime = null;
+  
+  // Function to get the current order of items
+  function getCurrentOrder() {
+    let order = [];
+    jQuery("li.ui-sortable-handle").each(function() {
+      let choiceId = jQuery(this).attr("data-choiceid");
+      order.push(choiceId);
+    });
+    return order;
+  }
+  
+  // Function to get the elapsed time in milliseconds since page load
+  function getElapsedTime() {
+    let currentTime = new Date().getTime();
+    return currentTime - startTime;
+  }
+  
+  // Store the initial order of items
+  let previousOrder = getCurrentOrder();
+  console.log("Initial order:", previousOrder);  // Log the initial order
+  
+  // Listen for mousedown event to record when reordering starts
+  
+  document.addEventListener('mousedown', function () {
+    if (Submitted === 0) {
+      mouseDownTime = getElapsedTime(); // Record mouse down time
+      console.log("=== Mouse Down ===");
+      console.log("Mouse down at:", mouseDownTime); // Log the mouse down time
+    } else {
+      console.log("Mouse down detected, but page has already been submitted.");
+    }
+  });
+  
+  // Listen for mouseup event to track reordering
+  
+  // Listen for mouseup event to track reordering
+  document.addEventListener('mouseup', function () {
+    if (Submitted === 0) {
+      mouseUpTime = getElapsedTime(); // Record mouse up time
+      console.log("=== Mouse Up ===");
+      console.log("Mouse up at:", mouseUpTime); // Log the mouse up time
+      
+      // Immediately get the current order after mouseup (for RankProcess_all)
+      let currentOrder_all = getCurrentOrder(); // Get the order immediately after mouseup
+      console.log("=== Current Order After Mouse Up (No Delay) ===");
+      console.log("Current order immediately after mouseup:", currentOrder_all);
+      
+      // Check if the order has changed for immediate recording
+      if (currentOrder_all.toString() !== previousOrder.toString() && currentOrder_all.length > 0) { // Ensure it's not empty
+                RankProcess_all += ' {' + mouseDownTime + ', ' + mouseUpTime + '; ' + currentOrder_all.join(",") + '}';
+                console.log("Order changed immediately.");
+                console.log("Updated RankProcess_all:", RankProcess_all);
+
+                // Save RankProcess_all in embedded data
+                Qualtrics.SurveyEngine.setEmbeddedData("RankProcess_all", RankProcess_all);
+            } else {
+                console.log("No immediate order change after mouseup or order is empty.");
+            }
+
+            // Use setTimeout to check the order 200ms after mouseup for RankProcess
+            setTimeout(function () {
+                let currentOrder = getCurrentOrder(); // Get the current order 200ms after mouseup
+                console.log("=== Current Order After 200ms Delay ===");
+                console.log("Current order 200ms after mouseup:", currentOrder);
+
+                // Check if the order has changed and is not empty
+                if (currentOrder.toString() !== previousOrder.toString() && currentOrder.length > 0) {
+                    RankCount++; // Increment the change count
+                    RankProcess += ' {' + mouseDownTime + ', ' + mouseUpTime + '; ' + currentOrder.join(",") + '}';
+
+                    // Update previousOrder to currentOrder
+                    previousOrder = currentOrder;
+
+                    console.log("Order changed after 200ms delay.");
+                    console.log("RankCount updated:", RankCount);
+                    console.log("Updated RankProcess:", RankProcess);
+
+                    // Save change count and change process in embedded data
+                    Qualtrics.SurveyEngine.setEmbeddedData("RankCount", RankCount);
+                    Qualtrics.SurveyEngine.setEmbeddedData("RankProcess", RankProcess);
+                } else {
+                    console.log("No order change after 200ms delay or order is empty.");
+                }
+            }, 200); // 200ms delay before checking the new order
+        } else {
+            console.log("Mouse up detected, but page has already been submitted.");
+        }
+    });
+
+    // On page submit, store the final changeCount and both processes
+    Qualtrics.SurveyEngine.addOnPageSubmit(function () {
+        Submitted = 1; // Set the submission flag to prevent further updates
+        console.log("=== Page Submit ===");
+        console.log("Final RankCount:", RankCount);
+        console.log("Final RankProcess:", RankProcess);
+        console.log("Final RankProcess_all:", RankProcess_all);
+
+        // Save the final RankCount and both RankProcess versions
+		Qualtrics.SurveyEngine.setEmbeddedData("Submitted", Submitted);
+        Qualtrics.SurveyEngine.setEmbeddedData("RankCount", RankCount);
+        Qualtrics.SurveyEngine.setEmbeddedData("RankProcess", RankProcess);
+        Qualtrics.SurveyEngine.setEmbeddedData("RankProcess_all", RankProcess_all);
+    });
+});
+
+Qualtrics.SurveyEngine.addOnReady(function () {
+    console.log("Page is fully displayed and ready.");
+});
+
+Qualtrics.SurveyEngine.addOnUnload(function () {
+    console.log("Page is being unloaded.");
+});

@@ -1,0 +1,2686 @@
+---
+title: "Drag and Drop - GWS1"
+date: "`r format(Sys.time(), '%d %B, %Y')`"
+output: 
+  html_document:
+    df_print: paged 
+    toc: true
+    toc_depth: 4
+    toc_float: 
+      collapsed: true
+    code_folding: hide
+  html_notebook: 
+    toc: yes
+    toc_depth: '4'
+---
+
+```{r setup, include = F}
+rm(list =ls())
+knitr::opts_chunk$set(
+  message=FALSE, warning=FALSE
+)
+
+library(tidyverse)
+library(psych)
+library(sjPlot)
+library(ordinal)
+library(lme4)
+library(lmerTest)
+library(patchwork)
+library(ggrepel)
+library(purrr)
+library(GGally)
+library(qualtRics)
+library(ggpubr)
+
+#### functions ####
+'%notin%' <- Negate('%in%')
+
+substrRisjPlotsubstrRight <- function(x, n){
+  substr(x, nchar(x)-n+1, nchar(x))
+}
+
+
+select <- dplyr::select
+
+### The following cleaning procedure is consistent with that in Eli's notebook ###
+
+dat <- read.csv("GWS1_FL.csv")
+
+
+Prolific <- read.csv("Prolific_FL.csv") 
+Prolific <- Prolific[, c(2:3)] %>%
+  rename(PROLIFIC_PID = Participant.id, PROLIFIC_STATUS = Status)
+dat <- dat %>% left_join(Prolific, by = "PROLIFIC_PID")
+dat <- dat %>% filter(PROLIFIC_STATUS == "APPROVED") %>%
+  select(!PROLIFIC_STATUS)
+
+
+
+#################################################################################################################################
+### NA Check - not performed for this notebook. Need to check in with Eli. ###
+
+
+# na_columns <- sapply(dat, function(x) any(is.na(x)))
+# na_columns_with_na <- na_columns[na_columns == TRUE]
+# names(na_columns_with_na) # seem okay, no NA for ranking test
+
+# columns that are factors / characters wont show up here...
+# empty_string_factors <- sapply(dat, function(x) {
+#   if (is.factor(x)|is.character(x)) {
+#     any(x == "")
+#   } else {
+#     FALSE
+#   }
+# })
+# empty_string_factors_with_empty <- empty_string_factors[empty_string_factors == TRUE]
+# names(empty_string_factors_with_empty)
+# class(dat$RankCount)
+
+
+```
+
+# Drag and Drop
+
+## 1. Descriptive Statistics of Respondent Effort in the Task
+
+### 1.1 Drag-and-drop count 
+
+* **Definition**: The number of drag-and-drop actions (recorded with the RankCount) - only counts when the a drag-and-drop action results in order changes
+
+```{r fig.width=11, fig.height=7.5}
+# length(unique(dat$ResponseId)) #51
+# dat%>%
+#   filter(RankCount_A==0) # two people; not due to bug, as evidenced by successful data record for RankProcess_A and RankProcess_all_A
+
+suffixes <- unique(gsub("rank_(control|treatment)_", "", grep("^rank_", names(dat), value = TRUE)))
+
+# Create new Task_X variables
+for (suffix in suffixes) {
+  control_col <- paste0("rank_control_", suffix)
+  treatment_col <- paste0("rank_treatment_", suffix)
+  task_col <- paste0("Task_", suffix)
+  
+  dat[[task_col]] <- dplyr::case_when(
+    !is.na(dat[[control_col]]) ~ dat[[control_col]],
+    TRUE ~ dat[[treatment_col]]
+  )
+}
+
+
+```
+
+
+```{r fig.width=11, fig.height=7.5}
+### plot ###
+dat_T<-dat%>%filter(condition=="treatment")
+dat_C<-dat%>%filter(condition=="control")
+plot_quiz <- function(data, column, title) {
+  n_obs <- nrow(data)  # Total number of rows
+  mean_val <- mean(data[[column]], na.rm = TRUE)  # Calculate mean
+  median_val <- median(data[[column]], na.rm = TRUE)  # Calculate median
+  subtitle_text <- paste0("N = ", n_obs, ", Mean = ", round(mean_val, 2), ", Median = ", round(median_val, 2))
+  
+  ggplot(data, aes(x = "", y = !!sym(column))) + 
+    geom_violin(fill = "lightblue", alpha = 0.5) + 
+    geom_boxplot(width = 0.1, color = "black", alpha = 0.8) + 
+    geom_jitter(width = 0.1, size = 1.5, color = "black", alpha = 0.6)+ 
+    theme_minimal() + 
+    labs(
+      title = title,
+      subtitle = subtitle_text,
+      x = "",
+      y = "Drag count",
+      caption = "For a total of 8 Items"
+    ) + 
+    theme(plot.title = element_text(hjust = 0.5), plot.subtitle = element_text(hjust = 0.5)) 
+}
+
+# Create plots for each quiz
+Quiz_T <- plot_quiz(dat_T, "RankCount_A", "Treatment Condition: Drag-and-drop count")
+Quiz_C <- plot_quiz(dat_C, "RankCount_A", "Control Condition: Drag-and-drop count")
+
+# Combine all plots into one graph
+combined_plot <- (Quiz_T | Quiz_C )
+combined_plot
+
+```
+
+### 1.2 Correlation between initial and final rank 
+
+* RankProcess data format: {0, initial rank order}{timestamp, new rank order}, etc.
+* low correlations between initial and final rank for all 6 items across quiz conditions.
+
+```{r}
+
+# data sanity check
+# dat_T$RankProcess_A
+# dat_T$rank_treatment_46 # Correct 2025/01/14
+```
+
+
+```{r}
+process_task <- function(data, rank_column, task_label) {
+  # Extract the initial order
+  initial_order <- sub("^\\{([^}]*)\\}.*", "\\1", data[[rank_column]]) # captures the content within the first {} in the string; we will apply this to the RankProcess column; Using double bracket to capture a vector 
+
+  initial_order <- gsub("0; ", "", initial_order) # remove the 0 timestamp
+  initial_order_split <- strsplit(initial_order, ",") # separate the strings into list
+  
+  # Identify unique items
+  unique_items <- unique(unlist(initial_order_split))
+  
+  # Create a data frame to store initial ranks
+  initial_positions_df <- data.frame(matrix(ncol = length(unique_items), nrow = length(initial_order_split))) # nrow is the number of respondents 
+  names(initial_positions_df) <- paste0("initial.actions_", unique_items)
+  
+  # Fill initial ranks
+  for (i in seq_along(initial_order_split)) {
+    initial_order <- initial_order_split[[i]] # for each respondent, extract the string of initial order
+    for (j in seq_along(initial_order)) {
+      item <- initial_order[j]
+      initial_positions_df[i, paste0("initial.actions_", item)] <- j
+    }
+  }
+  
+  data <- cbind(data, initial_positions_df)
+  assign(paste0("initial.dat_", task_label), data, envir = .GlobalEnv)
+    
+  cor_results <- data.frame(
+    action = paste0("Task", "_", unique_items), # rank control X vs. rank treatment X
+    initial_action = paste0("initial.actions_", unique_items),
+    correlation = NA_real_,
+    p_value = NA_real_
+  )
+  
+  cor_results <- cor_results %>% # it is important to do this step by Task, because IDs are only unique and consistent within each quiz.
+    rowwise() %>%
+    mutate(
+      correlation = cor.test(data[[action]], data[[initial_action]])$estimate,
+      p_value = cor.test(data[[action]], data[[initial_action]])$p.value
+    ) %>%
+    mutate(sig = p_value < 0.05) 
+  
+  cor_results$task <- task_label
+  cor_results
+}
+
+# List of datasets, rank columns, and task labels
+tasks <- list(
+  list(data = dat_T, rank_column = "RankProcess_A", task_label = "Treatment"),
+  list(data = dat_C, rank_column = "RankProcess_A", task_label = "Control")
+)
+
+all_results <- bind_rows(lapply(tasks, function(t) {
+  process_task(t$data, t$rank_column, t$task_label)
+}))
+
+summary_stats <- all_results %>%
+  group_by(task) %>%
+  summarise(
+    Mean = round(mean(correlation, na.rm = TRUE), 2),
+    Median = round(median(correlation, na.rm = TRUE), 2),
+    N = n()
+  )
+
+# summary_stats
+
+combined_plot <- ggplot(all_results, aes(x = task, y = correlation)) + 
+  geom_violin(fill = "lightblue", alpha = 0.5) + 
+  geom_jitter(aes(color = sig), width = 0.1, size = 1.5, alpha = 0.6) + 
+  scale_color_manual(
+    values = c("TRUE" = "red", "FALSE" = "black"), 
+    labels = c("ns.", "p<.05"), 
+    name = "p value"
+  ) + 
+  theme_minimal() + 
+  labs(
+    title = " Correlations for Initial and Final Ranks Across Tasks",
+    subtitle = paste(
+      " Treatment: Mean =", summary_stats$Mean[1], ", Median =", summary_stats$Median[1], ", N =", summary_stats$N[1], "\n",
+      " Control: Mean =", summary_stats$Mean[2], ", Median =", summary_stats$Median[2], ", N =", summary_stats$N[2], "\n"
+    ),
+    x = "Task",
+    y = "Correlation"
+  ) +
+  theme(
+    plot.title = element_text(hjust = 0.5),
+    plot.subtitle = element_text(hjust = 0.5)
+  )
+
+# Print the plot
+print(combined_plot)
+
+
+
+# Examination
+# initial_order <- sub("^\\{([^}]*)\\}.*", "\\1", dat_A[["RankProcess_A"]]) # captures the content within the first {} in the string; we will apply this to the RankProcess column
+#   initial_order <- gsub("0; ", "", initial_order) # remove the 0 timestamp
+#   initial_order_split <- strsplit(initial_order, ",")
+# initial_order
+# initial_order_split
+```
+
+### 1.3 Rank Quiz Page Duration (seconds)
+
+```{r}
+# each extract a dataset for each task and then do the psych mean thing
+
+summarize_task <- function(data, column_name, task_name) {
+  data %>%
+    summarise(
+      Condition = task_name,
+      Mean_t = mean(.data[[column_name]], na.rm = TRUE),
+      Median_t = median(.data[[column_name]], na.rm = TRUE),
+      SD = sd(.data[[column_name]], na.rm = TRUE),
+      Min = min(.data[[column_name]], na.rm = TRUE),
+      Max = max(.data[[column_name]], na.rm = TRUE),
+      N = sum(!is.na(.data[[column_name]]))
+    )
+}
+
+# Apply the function to each dataset
+summary_T <- summarize_task(dat_T, "t_rank._Page.Submit", "Treatment")
+summary_C <- summarize_task(dat_C, "t_rank._Page.Submit", "Control")
+
+# Combine all summaries into one table
+all_summaries <- bind_rows(summary_T, summary_C)
+
+all_summaries
+
+
+############### Unique ID and the item ###################
+### Control ###
+# Apples = 46
+# Bananas = 47
+# Soy_Milk = 48
+# Wine = 49
+# Milk = 50
+# Egg = 51
+# Coffee = 52
+# Beef = 53
+### Treatment ###
+# Apples = 46
+# Bananas = 47
+# Soy_Milk = 48
+# Wine = 49
+# Locally-Sourced Milk = 50
+# Local Egg = 51
+# Local-Grown Coffee = 52
+# Beef = 53
+
+
+```
+
+## 2 Ranking Strategy Exploratory Analysis Using Drag-and-Drop Data
+
+```{r}
+
+RankProcess_T<-dat_T%>%
+  select(ResponseId,RankProcess_A)%>%
+  separate_rows(RankProcess_A, sep = "}") %>% #separate data into long format... 
+  mutate(RankProcess_A = gsub("[{}]", "", RankProcess_A))%>% # Remove the remaining curly braces `{`
+  filter(RankProcess_A!="")%>% # an empty obs is generated for each subject, removed
+  separate(RankProcess_A, into = c("timing", "order"), sep = ";")%>%
+# RankProcess%>%
+#   filter(is.na(order)) #none
+  group_by(ResponseId)%>%
+  mutate(step=row_number()-1)%>% # first row records the initial position of items.
+  select(step,everything())%>%
+  ungroup()
+
+### Incorrect Format for RankProcess ###
+RankProcess_T$order <- trimws(RankProcess_T$order)
+is_valid <- grepl("^\\d+(,\\d+){7}$", RankProcess_T$order)
+bug_respondent_T <- RankProcess_T %>%
+  filter(!is_valid) %>%
+  pull(ResponseId)# exclude 1 respondent with incorrect format data.
+
+RankProcess_T<-RankProcess_T%>%
+  filter(ResponseId%notin%bug_respondent_T)
+### DONE ###
+
+RankProcess_all_T<-dat_T%>%
+  select(ResponseId,RankProcess_all_A)%>%
+  separate_rows(RankProcess_all_A, sep = "}") %>%
+  mutate(RankProcess_all_A = gsub("[{}]", "", RankProcess_all_A))%>% # Remove the remaining curly braces `{`
+  filter(RankProcess_all_A!="")%>%
+  separate(RankProcess_all_A, into = c("timing", "order_all"), sep = ";")
+
+
+RankProcess_T<-RankProcess_T%>%
+  left_join(RankProcess_all_T,by=c("ResponseId","timing"))%>%
+  mutate(action_moved= sub(",.*", "", order_all))%>% # # Retain only the value before the first comma. This is because the we are asking JavaScript to capture the order at the moment of mousedown, with RankProcess_all, prior to Qualtrics fully integrating the order. Additionally, the moved action consistently appears first in the recorded sequence (tested with the "inspect" function), a feature we use to identify the action taken. This behavior should be periodically checked to confirm if Qualtrics updates any underlying processes. # 10/25/2024 Xuwen.
+  ungroup()%>%
+  mutate(
+    action_moved = as.numeric(action_moved),
+    action.f = as.factor(case_when(
+      action_moved == 46 ~ "Apples",
+      action_moved == 47 ~ "Bananas",
+      action_moved == 48 ~ "Soy_Milk",
+      action_moved == 49 ~ "Wine",
+      action_moved == 50 ~ "Milk",
+      action_moved == 51 ~ "Egg",
+      action_moved == 52 ~ "Coffee",
+      action_moved == 53 ~ "Beef",
+    ))
+  ) # 2025/01/15; verified these with Qualtrics Quiz Preview and using the "Inspect Element" feature
+
+# Apples = 46
+# Bananas = 47
+# Soy_Milk = 48
+# Wine = 49
+# Milk = 50
+# Egg = 51
+# Coffee = 52
+# Beef = 53
+
+
+
+na_subj_T<-RankProcess_T%>%
+  filter(is.na(action_moved))%>%
+  pull(ResponseId)
+
+#### RankProcess ALL Check  #####
+RankProcess_T$order_all <- trimws(RankProcess_T$order_all)
+INvalid <- grepl("^\\d+(,\\d+){7}$", RankProcess_T$order_all)
+bug_respondent_T <- RankProcess_T %>%
+  filter(INvalid & timing!=0) %>%
+  pull(ResponseId)
+#### RankProcess ALL Check DONE #####
+
+
+RankProcess_T<-RankProcess_T%>%
+  filter(!ResponseId %in% c(na_subj_T,bug_respondent_T))
+
+# RankProcess_T%>%
+#   filter(is.na(action_moved)) # order_all variable was somehow not recorded in these rows.
+
+drag_and_drop_count_T <- RankProcess_T %>%
+  filter(step != 0) %>% # Exclude initial ranks (step=0).
+  group_by(ResponseId) %>%
+  summarize(
+    action_46_moved.N = sum(action_moved == 46),
+    action_47_moved.N = sum(action_moved == 47),
+    action_48_moved.N = sum(action_moved == 48),
+    action_49_moved.N = sum(action_moved == 49),
+    action_50_moved.N = sum(action_moved == 50),
+    action_51_moved.N = sum(action_moved == 51),
+    action_52_moved.N = sum(action_moved == 52),
+    action_53_moved.N = sum(action_moved == 53)
+  ) %>%
+  ungroup()
+
+
+# length(unique(na_subj_T)) # 1
+# length(unique(dat_T$ResponseId)) # 25
+# length(unique(RankProcess_T$ResponseId)) # 25;
+# length(unique(drag_and_drop_count_T$ResponseId)) # 23; one removed due to having 0 D&D; one due to error 
+
+# RankProcess_T%>%
+#   filter(is.na(action_moved)) #1
+# RankProcess_T%>%
+#   filter(step!=0) #140
+
+
+```
+
+```{r}
+
+### Data Wrangling for Drag distance - in order to identify data recording where a bug had appeared to occur ###
+
+Distance_T <- RankProcess_T %>%
+  filter(!ResponseId %in% c(na_subj_T)) %>% # Exclude respondents with NA action_moved columns.
+  group_by(ResponseId) %>%
+  mutate(
+    # Split the string into parts based on commas
+    parts = str_split(order, ",")
+  ) %>%
+  mutate(
+    Rank1 = sapply(parts, function(x) x[1]),  # Extract before 1st comma
+    Rank2 = sapply(parts, function(x) x[2]),  # Extract before 2nd comma
+    Rank3 = sapply(parts, function(x) x[3]),  # Extract before 3rd comma
+    Rank4 = sapply(parts, function(x) x[4]),  # Extract before 4th comma
+    Rank5 = sapply(parts, function(x) x[5]),  # Extract before 5th comma
+    Rank6 = sapply(parts, function(x) x[6]), # Extract before 6th comma
+    Rank7 = sapply(parts, function(x) x[7]), # Extract before 7th comma
+    Rank8 = sapply(parts, function(x) ifelse(length(x) > 7, x[8], NA))  # Extract before 8th comma
+  ) %>%
+  select(-parts) # Remove temporary `parts` column
+
+
+
+actions_T <- c("46", "47", "48", "49", "50", "51", "52", "53")
+for (action in actions_T) {
+  Distance_T[[paste0("current_", action)]] <- NA_integer_
+}
+
+
+Distance_T <- Distance_T %>%
+  rowwise() %>%
+  mutate(
+    across(
+      starts_with("current_"),
+      ~ {
+        action_number <- str_remove(cur_column(), "current_")  # Extract the action number
+        case_when(
+          Rank1 == action_number ~ 1,
+          Rank2 == action_number ~ 2,
+          Rank3 == action_number ~ 3,
+          Rank4 == action_number ~ 4,
+          Rank5 == action_number ~ 5,
+          Rank6 == action_number ~ 6,
+          Rank7 == action_number ~ 7,
+          Rank8 == action_number ~ 8,
+          TRUE ~ 1 # Distance_T %>% mutate(NA_count = rowSums(is.na(select(., starts_with("current_"))))); this code somehow results in the first action always gets an NA, so manually fix this error
+        )
+      }
+    )
+  ) %>%
+  ungroup()
+
+
+### No rows should have any repeated 1 in the "current_" columns ###
+# Distance_T %>%
+#   rowwise() %>%
+#   mutate(
+#     more_than_one_1 = sum(c_across(starts_with("current_")) == 1, na.rm = TRUE) > 1
+#   ) %>%
+#   ungroup()%>%
+#   filter(more_than_one_1==T) # none, good
+
+
+for (action in actions_T) {
+  Distance_T[[paste0("last_", action)]] <- lag(Distance_T[[paste0("current_", action)]])
+}
+
+Distance_T<-Distance_T%>%
+  filter(!ResponseId%in%na_subj_T)%>%
+  group_by(ResponseId)%>%
+  rowwise() %>%
+  mutate(
+    current_action_moved = get(paste0("current_", action_moved)),  # Get the rank of the moved action from current columns
+    last_action_moved = get(paste0("last_", action_moved)),        # Get the rank of the moved action from last columns
+    # Determine the movement direction; we should not see any "no_change"
+    move_direction = case_when(
+      is.na(last_action_moved) ~ "no_change",  
+      current_action_moved < last_action_moved ~ "up",
+      current_action_moved > last_action_moved ~ "down",
+      TRUE ~ "no_change"
+    )
+  ) %>%
+  ungroup()
+
+
+Distance_T <- Distance_T %>%
+  group_by(ResponseId)%>%
+  filter(step!=0) # need to retain step 0 for steps that come before
+
+# length(unique(Distance_T$ResponseId)) # 23
+# Distance_T%>%
+#   filter(move_direction=="no_change") # none
+# table(Distance_T$move_direction) # 31 down 103 up (76.9%); 134 drag and drop actions
+
+```
+
+
+```{r}
+RankProcess_C<-dat_C%>%
+  select(ResponseId,RankProcess_A)%>%
+  separate_rows(RankProcess_A, sep = "}") %>% #seperate data into long format... 
+  mutate(RankProcess_A = gsub("[{}]", "", RankProcess_A))%>% # Remove the remaining curly braces `{`
+  filter(RankProcess_A!="")%>% # an empty obs is generated for each subject, removed
+  separate(RankProcess_A, into = c("timing", "order"), sep = ";")%>%
+# RankProcess%>%
+#   filter(is.na(order)) #none
+  group_by(ResponseId)%>%
+  mutate(step=row_number()-1)%>% # first row records the initial position of items.
+  select(step,everything())%>%
+  ungroup()
+
+### Check order column format ###
+
+#### RankProcess Check #####
+RankProcess_C$order <- trimws(RankProcess_C$order)
+is_valid <- grepl("^\\d+(,\\d+){7}$", RankProcess_C$order)
+bug_respondent_C <- RankProcess_C %>%
+  filter(!is_valid) %>%
+  pull(ResponseId)# exclude 1 respondent with incorrect format data.
+
+RankProcess_C<-RankProcess_C%>%
+  filter(ResponseId%notin%bug_respondent_C)
+
+### DONE ###
+
+RankProcess_all_C<-dat_C%>% # dat_C = dat_Control
+  select(ResponseId,RankProcess_all_A)%>%
+  separate_rows(RankProcess_all_A, sep = "}") %>%
+  mutate(RankProcess_all_A = gsub("[{}]", "", RankProcess_all_A))%>% # Remove the remaining curly braces `{`
+  filter(RankProcess_all_A!="")%>%
+  separate(RankProcess_all_A, into = c("timing", "order_all"), sep = ";")
+
+RankProcess_C<-RankProcess_C%>%
+  left_join(RankProcess_all_C,by=c("ResponseId","timing"))%>%
+  mutate(action_moved= sub(",.*", "", order_all))%>% # # Retain only the value before the first comma. This is because the we are asking JavaScript to capture the order at the moment of mousedown, with RankProcess_all, prior to Qualtrics fully integrating the order. Additionally, the moved action consistently appears first in the recorded sequence (tested with the "inspect" function), a feature we use to identify the action taken. This behavior should be periodically checked to confirm if Qualtrics updates any underlying processes. # 10/25/2024 Xuwen.
+  ungroup()%>%
+  mutate(
+    action_moved = as.numeric(action_moved),
+    action.f = as.factor(case_when(
+      action_moved == 46 ~ "Apples",
+      action_moved == 47 ~ "Bananas",
+      action_moved == 48 ~ "Soy_Milk",
+      action_moved == 49 ~ "Wine",
+      action_moved == 50 ~ "Milk",
+      action_moved == 51 ~ "Egg",
+      action_moved == 52 ~ "Coffee",
+      action_moved == 53 ~ "Beef",
+    ))
+  )
+
+na_subj_C<-RankProcess_C%>%
+  filter(is.na(action_moved))%>%
+  pull(ResponseId) # none
+
+
+#### RankProcess ALL Check  #####
+RankProcess_C$order_all <- trimws(RankProcess_C$order_all)
+INvalid <- grepl("^\\d+(,\\d+){7}$", RankProcess_C$order_all)
+bug_respondent_C <- RankProcess_C %>%
+  filter(INvalid & timing!=0) %>%
+  pull(ResponseId)
+#### RankProcess ALL Check DONE #####
+
+RankProcess_C<-RankProcess_C%>%
+  filter(!ResponseId %in% c(na_subj_C,bug_respondent_C))
+
+drag_and_drop_count_C<-RankProcess_C%>%
+  filter(step!=0)%>% # step=0 shows initial rank. Remove this.
+  # filter(!is.na(action_moved))%>%
+  filter(!ResponseId %in% c(na_subj_C))%>%
+  group_by(ResponseId)%>%
+  summarize(
+    action_46_moved.N = sum(action_moved == 46),
+    action_47_moved.N = sum(action_moved == 47),
+    action_48_moved.N = sum(action_moved == 48),
+    action_49_moved.N = sum(action_moved == 49),
+    action_50_moved.N = sum(action_moved == 50),
+    action_51_moved.N = sum(action_moved == 51),
+    action_52_moved.N = sum(action_moved == 52),
+    action_53_moved.N = sum(action_moved == 53)
+  ) %>%
+  ungroup()
+
+# length(unique(na_subj_C))
+# length(unique(dat_C$ResponseId)) # 25
+# length(unique(RankProcess_C$ResponseId)) # 25;
+# length(unique(drag_and_drop_count_C$ResponseId)) # 24 ; one person who have no drag and drop
+# RankProcess_C%>%
+#   filter(is.na(action_moved)) #19
+# RankProcess_C%>%
+#   filter(step!=0) #130
+
+```
+
+```{r}
+Distance_C<-RankProcess_C %>%
+  filter(!ResponseId %in% c(na_subj_C))%>%
+  group_by(ResponseId)%>%
+  mutate(
+    # Split the string into parts based on commas
+    parts = str_split(order, ",")
+  ) %>%
+  mutate(
+    Rank1 = sapply(parts, function(x) x[1]),  # Extract before 1st comma
+    Rank2 = sapply(parts, function(x) x[2]),  # Extract before 2nd comma
+    Rank3 = sapply(parts, function(x) x[3]),  # Extract before 3rd comma
+    Rank4 = sapply(parts, function(x) x[4]),  # Extract before 4th comma
+    Rank5 = sapply(parts, function(x) x[5]),  # Extract before 5th comma
+    Rank6 = sapply(parts, function(x) x[6]), # Extract before 6th comma
+    Rank7 = sapply(parts, function(x) x[7]), # Extract before 7th comma
+    Rank8 = sapply(parts, function(x) ifelse(length(x) > 7, x[8], NA))  # Extract before 8th comma
+  ) %>%
+  select(-parts)
+
+actions_C <- c("46", "47", "48", "49", "50", "51", "52", "53")
+for (action in actions_C) {
+  Distance_C[[paste0("current_", action)]] <- NA_integer_
+}
+
+
+Distance_C <- Distance_C %>%
+  rowwise() %>%
+  mutate(
+    across(
+      starts_with("current_"),
+      ~ {
+        action_number <- str_remove(cur_column(), "current_")  # Extract the action number
+        case_when(
+          Rank1 == action_number ~ 1,
+          Rank2 == action_number ~ 2,
+          Rank3 == action_number ~ 3,
+          Rank4 == action_number ~ 4,
+          Rank5 == action_number ~ 5,
+          Rank6 == action_number ~ 6,
+          Rank7 == action_number ~ 7,
+          Rank8 == action_number ~ 8,
+          TRUE ~ 1
+        )
+      }
+    )
+  ) %>%
+  ungroup()
+
+for (action in actions_C) {
+  Distance_C[[paste0("last_", action)]] <- lag(Distance_C[[paste0("current_", action)]])
+}
+
+Distance_C<-Distance_C%>%
+  filter(!ResponseId%in%na_subj_C)%>%
+  group_by(ResponseId)%>%
+  rowwise() %>%
+  mutate(
+    current_action_moved = get(paste0("current_", action_moved)),  # Get from current columns
+    last_action_moved = get(paste0("last_", action_moved)),        # Get from next columns
+    # Determine the movement direction
+    move_direction = case_when(
+      is.na(last_action_moved) ~ "no_change",  # No next position available
+      current_action_moved < last_action_moved ~ "up",
+      current_action_moved > last_action_moved ~ "down",
+      TRUE ~ "no_change"
+    )
+  ) %>%
+  ungroup()
+
+
+Distance_C <- Distance_C %>%
+  group_by(ResponseId)%>%
+  filter(step!=0)
+
+# table(Distance_C$move_direction)
+# down   up 
+#   24  106 (81.5)
+
+Distance_C <- Distance_C %>%
+  group_by(ResponseId)%>%
+  filter(step!=0) # need to retain step 0 for steps that come before
+
+# Distance_C%>%
+#   filter(move_direction=="no_change") # none
+```
+
+<!-- * For quiz A, there were 7 instances where the action moved was not recorded, and 2 instances where the action moved recorded was incorrect (as indicated by the data being recorded in the wrong format, likely due to a bug). This is 1.4% (9/622) of the total drag-and-drop actions in the dataset and involved 7 subjects (7/149 = 4.7%). -->
+<!-- * For quiz B, there were 19 instances where the action moved was not recorded, and 2 instances where the action moved recorded was incorrect. This is 3.0% (21/698) of the total drag-and-drop actions in the dataset and involved 9 subjects (9/148 = 6.1%). -->
+<!-- * Data from these respondents are removed from all the analysis that follows. -->
+
+
+```{r}
+
+drag_and_drop_count_T_long <- drag_and_drop_count_T %>%
+  pivot_longer(
+    cols = starts_with("action_"),   # All columns starting with "action_"
+    names_to = c("action_number", ".value"),  # Splits into action_number and value columns
+    names_sep = "_moved."           # Splitting based on the "_moved." part
+  )%>%
+  mutate(
+    condition = "Treatment",
+    action_number = as.numeric(gsub("action_", "", action_number)), 
+    action.f = as.factor(case_when(
+      action_number == 46 ~ "Apples",
+      action_number == 47 ~ "Bananas",
+      action_number == 48 ~ "Soy_Milk",
+      action_number == 49 ~ "Wine",
+      action_number == 50 ~ "Milk",
+      action_number == 51 ~ "Egg",
+      action_number == 52 ~ "Coffee",
+      action_number == 53 ~ "Beef"
+    )),
+  ) 
+
+
+drag_and_drop_count_C_long<-drag_and_drop_count_C%>%
+  pivot_longer(
+    cols = starts_with("action_"),   # All columns starting with "action_"
+    names_to = c("action_number", ".value"),  # Splits into action_number and value columns
+    names_sep = "_moved."           # Splitting based on the "_moved." part
+  )%>%
+  mutate(condition="Control",
+    action_number = as.numeric(gsub("action_", "", action_number)), 
+    action.f = as.factor(case_when(
+      action_number == 46 ~ "Apples",
+      action_number == 47 ~ "Bananas",
+      action_number == 48 ~ "Soy_Milk",
+      action_number == 49 ~ "Wine",
+      action_number == 50 ~ "Milk",
+      action_number == 51 ~ "Egg",
+      action_number == 52 ~ "Coffee",
+      action_number == 53 ~ "Beef"
+    ))
+  ) 
+
+
+
+```
+
+### 2.1 DV1: Drag Count
+
+
+* For each participant, we calculate the number of times each action is touched, which serves as the DV.
+
+* The long-format dataset contains a total of 47 (23 from treatment condition and 24 from control condition) * 8 actions = 376 observations.
+  + Each subject has 8 observations, corresponding to each action.
+    + **Actions that were not moved are assigned a touch count of 0.**
+
+#### 2.1.0 Distribution of Drag Count by Action
+
+<!-- * The following set of histograms illustrate the number of times each action is touched. Each histogram for the Freq. condition contains 142 observations, one for each participant, and for the intensity condition 139 observations. -->
+
+```{r fig.width=11.5, fig.height=17}
+
+drag_drop_counts_T <- drag_and_drop_count_T_long %>%
+  count(action.f,N) %>%
+  group_by(action.f)%>%
+  mutate(percentage = n / sum(n) * 100,
+         condition="Treatment")%>%
+  ungroup()
+
+drag_drop_counts_C <- drag_and_drop_count_C_long %>%
+  count(action.f,N) %>%
+  group_by(action.f)%>%
+  mutate(percentage = n / sum(n) * 100,
+         condition="Control")%>%
+  ungroup()
+
+# drag_and_drop_count_T_long%>%
+#   group_by(action.f)%>%
+#   summarise(subj_count=n()) # all 23, good.
+# drag_and_drop_count_C_long%>%
+#   group_by(action.f)%>%
+#   summarise(subj_count=n()) # all 24, good.
+
+drag_drop_counts_combined<-rbind(drag_drop_counts_T,drag_drop_counts_C)
+
+ggplot(drag_drop_counts_combined, aes(x = factor(N), y = n)) +
+  geom_bar(
+    stat = "identity",
+    aes(fill = ifelse(action.f %in% c("Milk", "Egg","Coffee"), "highlight", "default")),
+    color = "black"
+  ) +
+  geom_text(
+    aes(
+      label = paste0(n, " (", round(percentage, 1), "%)"),
+      color = ifelse(action.f %in% c("Milk", "Egg","Coffee"), "highlight", "default")
+    ),
+    vjust = -0.5,
+    size = 5,
+    fontface="bold"
+  ) +
+  scale_fill_manual(
+    values = c("highlight" = "darkorange", "default" = "grey"),
+    guide = "none"
+  ) +
+  scale_color_manual(
+    values = c("highlight" = "darkorange", "default" = "grey"),
+    guide = "none"
+  ) +
+  labs(
+    title = "Drag Count by Action and Quiz Condition",
+    x = "Drag Count",
+    y = "Frequency"
+  ) +
+  theme_minimal() +
+  theme(
+    strip.text = element_text(size = 12, face = "bold"),  # Increased size and bold text
+    plot.title = element_text(hjust = 0.5),
+    axis.title = element_text(size = 12),  # Adjust axis titles size if needed
+    axis.text = element_text(size = 10)    # Adjust axis labels size if needed
+  ) +
+  facet_wrap(~ action.f * condition,ncol=2) 
+
+
+
+```
+
+
+#### 2.1.1 Model-free visualization
+
+<!-- * The following plot illustrates the mean and se of drag counts for each action, grouped by condition. -->
+<!-- * freq. condition: carpool5>WFH3 -->
+<!-- * intensity condition: carpool5<WFH3 -->
+
+```{r}
+
+drag_and_drop_count_T_long.focal<-drag_and_drop_count_T_long%>%
+  filter(action.f%in%c("Milk", "Egg","Coffee"))
+
+summary_data_T<- drag_and_drop_count_T_long %>%
+  dplyr::group_by(condition, action.f) %>%
+  summarize(drag_drop_mean = mean(N, na.rm = TRUE),
+            drag_drop_sd = sd(N, na.rm = TRUE),
+            n = n(),
+            se = drag_drop_sd / sqrt(n),
+            .groups = "drop")
+drag_and_drop_count_C_long.focal<-drag_and_drop_count_C_long%>%
+  filter(action.f%in%c("Milk", "Egg","Coffee"))
+summary_data_C<- drag_and_drop_count_C_long %>%
+  dplyr::group_by(condition, action.f) %>%
+  summarize(drag_drop_mean = mean(N, na.rm = TRUE),
+            drag_drop_sd = sd(N, na.rm = TRUE),
+            n = n(),
+            se = drag_drop_sd / sqrt(n),
+            .groups = "drop")
+
+summary_data_combined <- bind_rows(summary_data_T, summary_data_C)
+
+p1<-ggplot(summary_data_combined, aes(x = condition, y = drag_drop_mean, group = action.f, color = action.f)) +
+  geom_line(linewidth = 1, position = position_dodge(0.3)) +
+  geom_point(size = 3, position = position_dodge(0.3)) +
+  geom_errorbar(
+    aes(
+      ymin = drag_drop_mean - se,
+      ymax = drag_drop_mean + se
+    ),
+    width = 0.2,
+    position = position_dodge(0.3)
+  ) +
+  labs(
+    x = "Condition",
+    y = "Mean ± SE Drag Count",
+    title = "Mean Drag Count by Condition",
+    subtitle = "Raw Drag Count"
+  ) +
+  # scale_x_discrete(labels = c("A" = "Frequency", "B" = "Intensity"))
+  scale_y_continuous(limits = c(0, max(summary_data_combined$drag_drop_mean + summary_data_combined$se)), expand = c(0, 0)) +
+  theme_minimal() +
+  theme(
+    legend.position = "top", # Place legend at the top
+    legend.title = element_text(face = "bold"),
+    axis.title = element_text(face = "bold"),
+    plot.subtitle = element_text(hjust = 0.5),
+    plot.title = element_text(face = "bold", hjust = 0.5)
+  )+
+  ylim(c(0,1.2))
+
+
+summary_data_T_ind<- drag_and_drop_count_T_long %>%
+  mutate(N=case_when(
+    N==0~0,
+    TRUE~1
+  ))%>%
+  dplyr::group_by(condition, action.f) %>%
+  summarize(drag_drop_mean = mean(N, na.rm = TRUE),
+            drag_drop_sd = sd(N, na.rm = TRUE),
+            n = n(),
+            se = drag_drop_sd / sqrt(n),
+            .groups = "drop")
+summary_data_C_ind<- drag_and_drop_count_C_long %>%
+  mutate(N=case_when(
+    N==0~0,
+    TRUE~1
+  ))%>%
+  dplyr::group_by(condition, action.f) %>%
+  summarize(drag_drop_mean = mean(N, na.rm = TRUE),
+            drag_drop_sd = sd(N, na.rm = TRUE),
+            n = n(),
+            se = drag_drop_sd / sqrt(n),
+            .groups = "drop")
+
+summary_data_combined_ind <- bind_rows(summary_data_T_ind, summary_data_C_ind)
+
+p2<-ggplot(summary_data_combined_ind, aes(x = condition, y = drag_drop_mean, group = action.f, color = action.f)) +
+  geom_line(linewidth = 1, position = position_dodge(0.3)) +
+  geom_point(size = 3, position = position_dodge(0.3)) +
+  geom_errorbar(
+    aes(
+      ymin = drag_drop_mean - se,
+      ymax = drag_drop_mean + se
+    ),
+    width = 0.2,
+    position = position_dodge(0.3)
+  ) +
+  labs(
+    x = "Condition",
+    y = "Mean ± SE Drag Count",
+    title = "Mean Drag Count by Condition",
+    subtitle = "Drag Count Indicator"
+  ) +
+  scale_y_continuous(limits = c(0, max(summary_data_combined_ind$drag_drop_mean + summary_data_combined_ind$se)), expand = c(0, 0)) +
+  theme_minimal() +
+  theme(
+    legend.position = "top", # Place legend at the top
+    legend.title = element_text(face = "bold"),
+    axis.title = element_text(face = "bold"),
+    plot.subtitle = element_text(hjust = 0.5),
+    plot.title = element_text(face = "bold", hjust = 0.5)
+  )+
+  ylim(c(0,1))
+p1+p2
+```
+
+
+
+#### 2.1.2 Correlation between Drag Count and Mileage Estimate 
+
+* **Aggregate Level**
+
+```{r fig.width=10, fig.height=6}
+
+
+summary_data_T<-summary_data_T%>%
+  mutate(food_mile.avg = case_when(
+    action.f=="Apples" ~ mean(dat$food_miles_treatment_1,na.rm=T),
+    action.f=="Bananas" ~ mean(dat$food_miles_treatment_4,na.rm=T),
+    action.f=="Soy_Milk" ~ mean(dat$food_miles_treatment_5, na.rm=T),
+    action.f=="Wine" ~ mean(dat$food_miles_treatment_6,na.rm=T),
+    action.f=="Milk" ~ mean(dat$food_miles_treatment_2,na.rm=T),
+    action.f=="Eggs" ~ mean(dat$food_miles_treatment_7,na.rm=T),
+    action.f=="Coffee" ~ mean(dat$food_miles_treatment_3,na.rm=T),
+    action.f=="Beef" ~ mean(dat$food_miles_treatment_8,na.rm=T)
+  ),
+    food_mile.geomean = case_when(
+      action.f == "Apples" ~ exp(mean(log(dat$food_miles_treatment_1), na.rm = TRUE)),  
+      action.f == "Bananas" ~ exp(mean(log(dat$food_miles_treatment_4), na.rm = TRUE)),
+      action.f == "Soy_Milk" ~ exp(mean(log(dat$food_miles_treatment_5), na.rm = TRUE)),
+      action.f == "Wine" ~ exp(mean(log(dat$food_miles_treatment_6), na.rm = TRUE)),
+      action.f == "Milk" ~ exp(mean(log(dat$food_miles_treatment_2), na.rm = TRUE)),
+      action.f == "Eggs" ~ exp(mean(log(dat$food_miles_treatment_7), na.rm = TRUE)),
+      action.f == "Coffee" ~ exp(mean(log(dat$food_miles_treatment_3), na.rm = TRUE)),
+      action.f == "Beef" ~ exp(mean(log(dat$food_miles_treatment_8), na.rm = TRUE))
+    ))
+
+p1<-ggplot(summary_data_T, aes(x = food_mile.geomean, y = drag_drop_mean, label = action.f)) +
+  geom_point(size = 3, color = "black") +
+  geom_text(vjust = -1, hjust = 1) +
+  theme_minimal() +
+  stat_cor(method = "pearson", label.x = 3, label.y = 0.15, size = 5, color = "black", digits = 3) +
+  labs(title = "Correlation between Drag Count and Mileage Estimate", subtitle = "Treatment Condition", x = "Mileage Estimate (Geometric Mean)", y = "Avg. Drag Count") +
+  theme(axis.title = element_text(face = "bold"), 
+        plot.subtitle = element_text(hjust = 0.5), 
+        plot.title = element_text(face = "bold", hjust = 0.5))+
+  geom_smooth(method = "lm", se = FALSE, color = "blue", linetype = "dashed") +
+  xlim(c(-700,2500))
+
+summary_data_C<-summary_data_C%>%
+  mutate(food_mile.avg = case_when(
+    action.f=="Apples" ~ mean(dat$food_miles_control_1,na.rm=T),
+    action.f=="Bananas" ~ mean(dat$food_miles_control_4,na.rm=T),
+    action.f=="Soy_Milk" ~ mean(dat$food_miles_control_5, na.rm=T),
+    action.f=="Wine" ~ mean(dat$food_miles_control_6,na.rm=T),
+    action.f=="Milk" ~ mean(dat$food_miles_control_2,na.rm=T),
+    action.f=="Eggs" ~ mean(dat$food_miles_control_7,na.rm=T),
+    action.f=="Coffee" ~ mean(dat$food_miles_control_3,na.rm=T),
+    action.f=="Beef" ~ mean(dat$food_miles_control_8,na.rm=T)
+  ),
+    food_mile.geomean = case_when(
+      action.f == "Apples" ~ exp(mean(log(dat$food_miles_control_1), na.rm = TRUE)),  
+      action.f == "Bananas" ~ exp(mean(log(dat$food_miles_control_4), na.rm = TRUE)),
+      action.f == "Soy_Milk" ~ exp(mean(log(dat$food_miles_control_5), na.rm = TRUE)),
+      action.f == "Wine" ~ exp(mean(log(dat$food_miles_control_6), na.rm = TRUE)),
+      action.f == "Milk" ~ exp(mean(log(dat$food_miles_control_2), na.rm = TRUE)),
+      action.f == "Eggs" ~ exp(mean(log(dat$food_miles_control_7), na.rm = TRUE)),
+      action.f == "Coffee" ~ exp(mean(log(dat$food_miles_control_3), na.rm = TRUE)),
+      action.f == "Beef" ~ exp(mean(log(dat$food_miles_control_8), na.rm = TRUE))
+    )
+  )
+
+p2<-ggplot(summary_data_C, aes(x = food_mile.geomean, y = drag_drop_mean, label = action.f)) +
+  geom_point(size = 3, color = "black") +
+  geom_text(vjust = -1, hjust = 1) +
+  theme_minimal() +
+  stat_cor(method = "pearson", label.x = 3, label.y = 0.15, size = 5, color = "black", digits = 3) +
+  labs(title = "Correlation between Drag Count and Mileage Estimate", subtitle = "Control Condition", x = " Mileage Estimate (Geometric Mean)", y = "Avg. Drag Count") +
+  theme(axis.title = element_text(face = "bold"), 
+        plot.subtitle = element_text(hjust = 0.5), 
+        plot.title = element_text(face = "bold", hjust = 0.5))+
+  geom_smooth(method = "lm", se = FALSE, color = "blue", linetype = "dashed")+
+  xlim(c(-700,2500))
+p1+p2
+
+```
+
+* **Individual Level**
+
+* Correlation: glmer(drag_count.ind~food_mile.log.z+(1|ResponseId)+(1|item.f))
+* Interaction: glmer(drag_count.ind~food_mile.log.z*condition+(1|ResponseId)+(1|item.f))
+
+
+```{r}
+drag_and_drop_count_C_long.Mile<-drag_and_drop_count_C_long%>%
+  mutate(N.ind=case_when(N==0~0,
+                         TRUE ~ 1))%>%
+  left_join(dat_C%>%select(ResponseId,food_miles_control_1:food_miles_control_8),by="ResponseId")%>%
+  mutate(food_mile = case_when(
+    action.f=="Apples" ~ food_miles_control_1,
+    action.f=="Bananas" ~ food_miles_control_4,
+    action.f=="Soy_Milk" ~ food_miles_control_5,
+    action.f=="Wine" ~ food_miles_control_6,
+    action.f=="Milk" ~ food_miles_control_2,
+    action.f=="Egg" ~ food_miles_control_7,
+    action.f=="Coffee" ~ food_miles_control_3,
+    action.f=="Beef" ~ food_miles_control_8
+  ),
+  food_mile.log=log(food_mile+1))%>%left_join(initial.dat_Control%>%select(ResponseId,initial.actions_50:initial.actions_53),by="ResponseId")%>%
+  mutate(initial.rank=case_when(
+    action.f=="Apples" ~ initial.actions_46,
+    action.f=="Bananas" ~ initial.actions_47,
+    action.f=="Soy_Milk" ~ initial.actions_48,
+    action.f=="Wine" ~ initial.actions_49,
+    action.f=="Milk" ~ initial.actions_50,
+    action.f=="Egg" ~ initial.actions_51,
+    action.f=="Coffee" ~ initial.actions_52,
+    action.f=="Beef" ~ initial.actions_53,
+  ),
+  initial.rank=9-initial.rank,
+  initial.rank = relevel(factor(initial.rank), ref = 8),
+  food_mile.log.z=scale(food_mile.log),
+  item.f=action.f)%>%
+  select(-c(initial.actions_50:initial.actions_53))
+
+drag_and_drop_count_T_long.Mile<-drag_and_drop_count_T_long%>%
+  mutate(N.ind=case_when(N==0~0,
+                         TRUE ~ 1))%>%
+  left_join(dat_T%>%select(ResponseId,food_miles_treatment_1:food_miles_treatment_8),by="ResponseId")%>%
+  mutate(food_mile = case_when(
+    action.f=="Apples" ~ food_miles_treatment_1,
+    action.f=="Bananas" ~ food_miles_treatment_4,
+    action.f=="Soy_Milk" ~ food_miles_treatment_5,
+    action.f=="Wine" ~ food_miles_treatment_6,
+    action.f=="Milk" ~ food_miles_treatment_2,
+    action.f=="Egg" ~ food_miles_treatment_7,
+    action.f=="Coffee" ~ food_miles_treatment_3,
+    action.f=="Beef" ~ food_miles_treatment_8
+  ),
+  food_mile.log=log(food_mile+1))%>%left_join(initial.dat_Treatment%>%select(ResponseId,initial.actions_47:initial.actions_51),by="ResponseId")%>%
+  mutate(initial.rank=case_when(
+    action.f=="Apples" ~ initial.actions_46,
+    action.f=="Bananas" ~ initial.actions_47,
+    action.f=="Soy_Milk" ~ initial.actions_48,
+    action.f=="Wine" ~ initial.actions_49,
+    action.f=="Milk" ~ initial.actions_50,
+    action.f=="Egg" ~ initial.actions_51,
+    action.f=="Coffee" ~ initial.actions_52,
+    action.f=="Beef" ~ initial.actions_53,
+  ),
+  initial.rank=9-initial.rank,
+  initial.rank = relevel(factor(initial.rank), ref = 8),
+  food_mile.log.z=scale(food_mile.log),
+  item.f=action.f)%>%
+  select(-c(initial.actions_47:initial.actions_51))
+
+drag_and_drop_count_long.Mile.Combined<-rbind(drag_and_drop_count_C_long.Mile%>%select(-c(food_miles_control_1:food_miles_control_8)),drag_and_drop_count_T_long.Mile%>%select(-c(food_miles_treatment_1:food_miles_treatment_8)))%>%
+  mutate(food_mile.log.z=scale(food_mile.log))%>%
+  mutate(food_mile.log.nestedCtrl=case_when(condition=="Control"~ food_mile.log.z ,
+                                            TRUE ~ 0),
+         food_mile.log.nestedTreat=case_when(condition=="Treatment" ~ food_mile.log.z,
+                                            TRUE ~ 0))
+
+# test<-drag_and_drop_count_T_long.Mile%>%
+#   group_by(action.f)%>%
+#   summarize(N_ind.avg=mean(N.ind),
+#             food_mile.log.avg=mean(food_mile.log))
+# cor(test$N_ind.avg,test$food_mile.log.avg)
+# test<-drag_and_drop_count_C_long.Mile%>%
+#   group_by(action.f)%>%
+#   summarize(N_ind.avg=mean(N.ind),
+#             food_mile.log.avg=mean(food_mile.log))
+# cor(test$N_ind.avg,test$food_mile.log.avg)
+
+# M1.Control<-lmer(N.ind~food_mile.log.z+initial.rank+(1|ResponseId)+(1|action.f),drag_and_drop_count_C_long.Mile)
+M2.Control<-glmer(N.ind~food_mile.log.z+initial.rank+(1|ResponseId)+(1|action.f),drag_and_drop_count_C_long.Mile,family="binomial")
+Interaction.DragInd<-lmer(N.ind~food_mile.log.z*condition+initial.rank+(1|ResponseId)+(1|action.f),drag_and_drop_count_long.Mile.Combined)
+
+# M1.Treatment<-lmer(N.ind~food_mile.log.z+initial.rank+(1|ResponseId)+(1|action.f),drag_and_drop_count_T_long.Mile)
+M2.Treatment<-glmer(N.ind~food_mile.log.z+initial.rank+(1|ResponseId)+(1|action.f),drag_and_drop_count_T_long.Mile,family="binomial")
+Nested<-glmer(N.ind~food_mile.log.nestedCtrl+food_mile.log.nestedTreat+condition+initial.rank+(1|ResponseId)+(1|action.f),drag_and_drop_count_long.Mile.Combined,family="binomial")
+
+
+
+tab_model(M2.Control,M2.Treatment,pred.labels = c("Intercept", "Mileage Estimate (Logged)"),
+          dv.labels = c("Drag Count Indicator (Control)", "Drag Count Indicator (Treatment)"),transform=NULL
+          )
+
+print("Results for Interaction & Nested Models Below")
+
+tab_model(Interaction.DragInd,Nested,pred.labels = c("Intercept", "Mileage Estimate (Logged)","Condition [Treatment]", "Mileage Estimate (Logged) x Condition [Treatment]"),
+          dv.labels = c("Interaction Model","Nested Model"),transform=NULL
+          )
+
+```
+
+
+#### 2.1.3 Model-free visualization (Focal Items)
+
+
+```{r}
+
+drag_and_drop_count_T_long.focal<-drag_and_drop_count_T_long%>%
+  filter(action.f%in%c("Milk", "Egg","Coffee"))
+
+summary_data_T<- drag_and_drop_count_T_long.focal %>%
+  dplyr::group_by(condition, action.f) %>%
+  summarize(drag_drop_mean = mean(N, na.rm = TRUE),
+            drag_drop_sd = sd(N, na.rm = TRUE),
+            n = n(),
+            se = drag_drop_sd / sqrt(n),
+            .groups = "drop")
+
+drag_and_drop_count_C_long.focal<-drag_and_drop_count_C_long%>%
+  filter(action.f%in%c("Milk", "Egg","Coffee"))
+summary_data_C<- drag_and_drop_count_C_long.focal %>%
+  dplyr::group_by(condition, action.f) %>%
+  summarize(drag_drop_mean = mean(N, na.rm = TRUE),
+            drag_drop_sd = sd(N, na.rm = TRUE),
+            n = n(),
+            se = drag_drop_sd / sqrt(n),
+            .groups = "drop")
+
+summary_data_combined <- bind_rows(summary_data_T, summary_data_C)
+
+p1<-ggplot(summary_data_combined, aes(x = condition, y = drag_drop_mean, group = action.f, color = action.f)) +
+  geom_line(linewidth = 1, position = position_dodge(0.3)) +
+  geom_point(size = 3, position = position_dodge(0.3)) +
+  geom_errorbar(
+    aes(
+      ymin = drag_drop_mean - se,
+      ymax = drag_drop_mean + se
+    ),
+    width = 0.2,
+    position = position_dodge(0.3)
+  ) +
+  labs(
+    x = "Condition",
+    y = "Mean ± SE Drag Count",
+    title = "Mean Drag Count by Condition",
+    subtitle = "Raw Drag Count"
+  ) +
+  # scale_x_discrete(labels = c("A" = "Frequency", "B" = "Intensity"))
+  scale_y_continuous(limits = c(0, max(summary_data_combined$drag_drop_mean + summary_data_combined$se)), expand = c(0, 0)) +
+  theme_minimal() +
+  theme(
+    legend.position = "top", # Place legend at the top
+    legend.title = element_text(face = "bold"),
+    axis.title = element_text(face = "bold"),
+    plot.subtitle = element_text(hjust = 0.5),
+    plot.title = element_text(face = "bold", hjust = 0.5)
+  )+
+  ylim(c(0,1.2))
+
+
+summary_data_T_ind<- drag_and_drop_count_T_long.focal %>%
+  mutate(N=case_when(
+    N==0~0,
+    TRUE~1
+  ))%>%
+  dplyr::group_by(condition, action.f) %>%
+  summarize(drag_drop_mean = mean(N, na.rm = TRUE),
+            drag_drop_sd = sd(N, na.rm = TRUE),
+            n = n(),
+            se = drag_drop_sd / sqrt(n),
+            .groups = "drop")
+summary_data_C_ind<- drag_and_drop_count_C_long.focal %>%
+  mutate(N=case_when(
+    N==0~0,
+    TRUE~1
+  ))%>%
+  dplyr::group_by(condition, action.f) %>%
+  summarize(drag_drop_mean = mean(N, na.rm = TRUE),
+            drag_drop_sd = sd(N, na.rm = TRUE),
+            n = n(),
+            se = drag_drop_sd / sqrt(n),
+            .groups = "drop")
+
+summary_data_combined_ind <- bind_rows(summary_data_T_ind, summary_data_C_ind)
+
+p2<-ggplot(summary_data_combined_ind, aes(x = condition, y = drag_drop_mean, group = action.f, color = action.f)) +
+  geom_line(linewidth = 1, position = position_dodge(0.3)) +
+  geom_point(size = 3, position = position_dodge(0.3)) +
+  geom_errorbar(
+    aes(
+      ymin = drag_drop_mean - se,
+      ymax = drag_drop_mean + se
+    ),
+    width = 0.2,
+    position = position_dodge(0.3)
+  ) +
+  labs(
+    x = "Condition",
+    y = "Mean ± SE Drag Count",
+    title = "Mean Drag Count by Condition",
+    subtitle = "Drag Count Indicator"
+  ) +
+  scale_y_continuous(limits = c(0, max(summary_data_combined_ind$drag_drop_mean + summary_data_combined_ind$se)), expand = c(0, 0)) +
+  theme_minimal() +
+  theme(
+    legend.position = "top", # Place legend at the top
+    legend.title = element_text(face = "bold"),
+    axis.title = element_text(face = "bold"),
+    plot.subtitle = element_text(hjust = 0.5),
+    plot.title = element_text(face = "bold", hjust = 0.5)
+  )+
+  ylim(c(0,1))
+p1+p2
+```
+
+
+#### 2.1.4 Model Testing (Focal Actions)
+
+* **Model specification:** To examine whether the drag counts of three **focal items** differed by condition, I conducted a linear mixed-effects model predicting **drag count** based on condition **restricted to the three focal items**. A random effect for subjects was included. 
+
+* **Two Models:** I ran two models: one with drag count, and one with drag count binary variable.
+
+ 
+```{r}
+drag_and_drop_count_long.combined.focal<-rbind(drag_and_drop_count_T_long.focal,drag_and_drop_count_C_long.focal)%>%
+  mutate(N_ind=case_when(
+    N==0~0,
+    TRUE~1
+  ),
+  item.f=action.f)
+
+drag_count_model<-lmer(N~condition+(1|ResponseId)+(1|item.f),drag_and_drop_count_long.combined.focal)
+
+drag_count_model.indicator<-glmer(N_ind~condition+(1|ResponseId)+(1|item.f),drag_and_drop_count_long.combined.focal,family = "binomial")
+
+drag_count_model.Int<-lmer(N~condition*action.f+(1|ResponseId),drag_and_drop_count_long.combined.focal)
+
+drag_count_model.indicator.Int<-glmer(N_ind~condition*action.f+(1|ResponseId),drag_and_drop_count_long.combined.focal,family = "binomial")
+
+# summary(drag_count_model.indicator)
+
+
+tab_model(drag_count_model,drag_count_model.indicator,drag_count_model.Int,drag_count_model.indicator.Int,
+          pred.labels = c("Intercept", "Condition [Intensity]", "Action [Egg]", "Action [Milk]","Condition [Treatment] × Action [Egg]","Condition [Treatment] × Action [Milk]"),
+          dv.labels = c("Drag Count","Drag Count Indicator","Drag Count","Drag Count Indicator"),transform=NULL)
+
+```
+
+##### ANOVA
+
+* **Drag Count Model**
+
+  + lmerTest
+
+```{r}
+anova(drag_count_model.Int)
+```
+
+* **Drag Count Indicator Model**
+
+  + Chisq Test for generalized lme model
+
+```{r}
+library(car)
+Anova(drag_count_model.indicator.Int, type = 3)
+```
+
+###  2.2 DV2: Drag Order 
+
+* Drag order is the sequence in which actions are dragged and dropped. Actions that are not dragged are assigned the total number of actions, which is 8 in our case. For example, if a participant moves action A three times, then action B twice, followed by action C once, but does not the remaining actions, the drag order for each action is: A=1, B=2, C=3, and remaining = 8.
+  + This coding approach simplifies cases where an action is touched multiple times (as in the example). However, as discussed in Section 2.1.0, it is relatively rare that participants drag the same action repeatedly, justifying this simplification.
+
+```{r}
+
+touch_order_analysis_T<-RankProcess_T%>%
+  filter(step!=0)%>%
+  filter(!ResponseId %in% c(na_subj_T))%>%
+  group_by(ResponseId)%>%
+  arrange(step)%>%
+  filter(!duplicated(action_moved))%>%
+  mutate(order=row_number())%>%
+  ungroup()%>%
+  mutate(condition="Treatment")
+
+
+touch_order_analysis.long_T <- expand_grid(
+  ResponseId = unique(touch_order_analysis_T$ResponseId),
+  action.f = unique(touch_order_analysis_T$action.f) 
+)
+
+touch_order_analysis.long_NA_T<-touch_order_analysis.long_T%>%
+    left_join(touch_order_analysis_T%>%select(ResponseId,action.f,order),by=c("ResponseId","action.f"))%>%
+  left_join(touch_order_analysis_T%>%select(ResponseId,condition)%>%filter(!duplicated(ResponseId)),by=c("ResponseId"))%>%
+  filter(!is.na(order))
+
+touch_order_analysis.long_MAX_T<-touch_order_analysis.long_T
+order_max.SUBJ_T<-touch_order_analysis.long_MAX_T%>%
+  left_join(touch_order_analysis_T%>%select(ResponseId,action.f,order),by=c("ResponseId","action.f"))%>%
+  left_join(touch_order_analysis_T%>%select(ResponseId,condition)%>%filter(!duplicated(ResponseId)),by=c("ResponseId"))%>%
+  group_by(ResponseId)%>%
+  summarize(max_order=max(order,na.rm = T))
+
+touch_order_analysis.long_MAX_T<-touch_order_analysis.long_MAX_T%>%
+  left_join(touch_order_analysis_T%>%select(ResponseId,action.f,order),by=c("ResponseId","action.f"))%>%
+  left_join(touch_order_analysis_T%>%select(ResponseId,condition)%>%filter(!duplicated(ResponseId)),by=c("ResponseId"))%>%left_join(order_max.SUBJ_T,by="ResponseId")%>%
+  mutate(order = case_when(!is.na(order)~order,
+                           TRUE~max_order+1))
+
+touch_order_analysis.long_T<-touch_order_analysis.long_T%>%
+  left_join(touch_order_analysis_T%>%select(ResponseId,action.f,order),by=c("ResponseId","action.f"))%>%
+  left_join(touch_order_analysis_T%>%select(ResponseId,condition)%>%filter(!duplicated(ResponseId)),by=c("ResponseId"))%>%
+  mutate(order = case_when(!is.na(order)~order,
+                           TRUE~8))
+
+touch_order_analysis_C<-RankProcess_C%>%
+  filter(step!=0)%>%
+  filter(!ResponseId %in% c(na_subj_C))%>%
+  group_by(ResponseId)%>%
+  arrange(step)%>%
+  filter(!duplicated(action_moved))%>%
+  mutate(order=row_number())%>%
+  ungroup()%>%
+  mutate(condition="Control")
+
+
+touch_order_analysis.long_C <- expand_grid(
+  ResponseId = unique(touch_order_analysis_C$ResponseId),
+  action.f = unique(touch_order_analysis_C$action.f) 
+)
+
+touch_order_analysis.long_NA_C<-touch_order_analysis.long_C%>%
+    left_join(touch_order_analysis_C%>%select(ResponseId,action.f,order),by=c("ResponseId","action.f"))%>%
+  left_join(touch_order_analysis_C%>%select(ResponseId,condition)%>%filter(!duplicated(ResponseId)),by=c("ResponseId"))%>%
+  filter(!is.na(order))
+
+touch_order_analysis.long_MAX_C<-touch_order_analysis.long_C
+
+order_max.SUBJ_C<-touch_order_analysis.long_MAX_C%>%
+  left_join(touch_order_analysis_C%>%select(ResponseId,action.f,order),by=c("ResponseId","action.f"))%>%
+  left_join(touch_order_analysis_C%>%select(ResponseId,condition)%>%filter(!duplicated(ResponseId)),by=c("ResponseId"))%>%
+  group_by(ResponseId)%>%
+  summarize(max_order=max(order,na.rm = T))
+
+touch_order_analysis.long_MAX_C<-touch_order_analysis.long_MAX_C%>%
+  left_join(touch_order_analysis_C%>%select(ResponseId,action.f,order),by=c("ResponseId","action.f"))%>%
+  left_join(touch_order_analysis_C%>%select(ResponseId,condition)%>%filter(!duplicated(ResponseId)),by=c("ResponseId"))%>%left_join(order_max.SUBJ_C,by="ResponseId")%>%
+  mutate(order = case_when(!is.na(order)~order,
+                           TRUE~max_order+1))
+
+touch_order_analysis.long_C<-touch_order_analysis.long_C%>%
+  left_join(touch_order_analysis_C%>%select(ResponseId,action.f,order),by=c("ResponseId","action.f"))%>%
+  left_join(touch_order_analysis_C%>%select(ResponseId,condition)%>%filter(!duplicated(ResponseId)),by=c("ResponseId"))%>%
+  mutate(order = case_when(!is.na(order)~order,
+                           TRUE~8))
+
+# length(unique(touch_order_analysis.long_A$ResponseId)) #142, good.
+# touch_order_analysis.long_A%>%
+#   group_by(ResponseId)%>%
+#   summarize(n_6=n_distinct(action.f))%>%
+#    filter(n_6!=6) # none, good
+# psych::describe(drag_order_analysis.long$order) # between 1 and 6, good.
+
+```
+
+#### 2.2.0 Distribution of Drag Order by Action
+
+
+```{r fig.width=16, fig.height=16}
+
+touch_order_T <- touch_order_analysis.long_MAX_T %>%
+  count(action.f,order,condition) %>%
+  group_by(action.f)%>%
+  mutate(percentage = n / sum(n) * 100)%>%
+  ungroup()
+touch_order_C <- touch_order_analysis.long_MAX_C %>%
+  count(action.f,order,condition) %>%
+  group_by(action.f)%>%
+  mutate(percentage = n / sum(n) * 100)%>%
+  ungroup()
+touch_order_combined<-rbind(touch_order_T,touch_order_C)
+
+# drag_drop_counts%>%
+#   group_by(action.f)%>%
+#   summarise(subj_count=sum(n)) # all 389, good.
+
+ggplot(touch_order_combined, aes(x = factor(order), y = n)) +
+  geom_bar(
+    stat = "identity",
+    aes(fill = ifelse(action.f %in% c("Milk", "Egg","Coffee"), "highlight", "default")),
+    color = "black"
+  ) +
+  geom_text(
+    aes(
+      label = paste0(n, " (", round(percentage, 1), "%)"),
+      color = ifelse(action.f %in% c("Milk", "Egg","Coffee"), "highlight", "default")
+    ),
+    vjust = -0.5,
+    size = 5,
+    fontface="bold"
+  ) +
+  scale_fill_manual(
+    values = c("highlight" = "darkorange", "default" = "grey"),
+    guide = "none"
+  ) +
+  scale_color_manual(
+    values = c("highlight" = "darkorange", "default" = "grey"),
+    guide = "none"
+  ) +
+  labs(
+    title = "Drag Order by Action and Condition",
+    x = "Drag Order",
+    y = "Frequency"
+  ) +
+  theme_minimal() +
+  theme(
+    strip.text = element_text(size = 12, face = "bold"),  # Facet label adjustments
+    plot.title = element_text(hjust = 0.5, face = "bold"),
+    axis.title = element_text(size = 12),
+    axis.text = element_text(size = 10)
+  ) +
+  facet_wrap(~ action.f * condition,ncol = 2) +
+  ylim(0, 250)
+
+```
+
+#### 2.2.0 (Descriptive Cont.) Distribution of Mean Drag Order 
+
+<!-- * The following plot illustrates the distribution of mean Drag order across subjects, The density plot for the Freq. condition contains 142 observations and for the intensity condition 139 observations. -->
+
+* The mean Drag order ranges from a minimum of 4.5 (where all 8 action is moved) to a maximum of 8 (where no action is moved).
+
+```{r}
+mean_order.subj_T <- touch_order_analysis.long_MAX_T %>%
+  group_by(ResponseId)%>%
+  mutate(mean_order = mean(order),
+         condition="Treatment Condition")%>%
+  ungroup()
+mean_order.subj_C <- touch_order_analysis.long_MAX_C %>%
+  group_by(ResponseId)%>%
+  mutate(mean_order = mean(order),
+         condition="Control Condition")%>%
+  ungroup()
+# mean_order.subj%>%
+#   filter(is.na(mean_order)) # none, good
+# drag_drop_counts%>%
+#   group_by(action.f)%>%
+#   summarise(subj_count=sum(n)) # all 389, good.
+
+mean_order.subj_combined<-rbind(mean_order.subj_T,mean_order.subj_C)
+
+ggplot(mean_order.subj_combined, aes(x = mean_order)) +
+  geom_density(fill = "lightblue", color = "black", alpha = 0.5) +
+  geom_rug(sides = "b", color = "blue") +  # Rug plot along the bottom (x-axis) for individual data points
+  labs(
+    title = "Density Plot of Mean Drag Order",
+    x = "Mean Drag Order",
+    y = "Density"
+  ) +
+  facet_grid(~condition)
+```
+
+#### 2.2.1 Model-free visualization 
+
+* The following plot illustrates the mean and se of drag order for the three focal action, grouped by condition. 
+
+<!-- * freq. condition: carpool5<WFH3 -->
+<!-- * intensity condition: carpool5>WFH3 -->
+
+
+```{r}
+
+
+summary_data_T <- touch_order_analysis.long_MAX_T%>%
+  dplyr::group_by(condition, action.f) %>%
+  summarize(order_mean = mean(order, na.rm = TRUE),
+            order_sd = sd(order, na.rm = TRUE),
+            n = n(),
+            se = order_sd / sqrt(n),  # Standard error
+            .groups = "drop")
+
+
+summary_data_C <- touch_order_analysis.long_MAX_C%>%
+  dplyr::group_by(condition, action.f) %>%
+  summarize(order_mean = mean(order, na.rm = TRUE),
+            order_sd = sd(order, na.rm = TRUE),
+            n = n(),
+            se = order_sd / sqrt(n),  # Standard error
+            .groups = "drop")
+
+# Combine summary data for both conditions
+summary_data_combined <- bind_rows(summary_data_T, summary_data_C)
+
+# Create the plot
+ggplot(summary_data_combined, aes(x = condition, y = order_mean, group = action.f, color = action.f)) +
+  geom_line(linewidth = 1) +
+  geom_point(size = 3) +
+  geom_errorbar(
+    aes(
+      ymin = order_mean - se,
+      ymax = order_mean + se
+    ),
+    width = 0.2
+  ) +
+  # scale_color_manual(
+  #   values = c("WFH3" = "blue", "Carpool5" = "red", "default" = "gray"),
+  #   breaks = c("WFH3", "Carpool5"), # Include only WFH3 and Carpool5 in the legend
+  #   name = "Action" # Legend title
+  # ) +
+  labs(
+    x = "Condition",
+    y = "Mean ± SE Drag Order",
+    title = "Mean Drag Order by Condition"
+  ) +
+  # scale_x_discrete(labels = c("A" = "Frequency", "B" = "Intensity")) +
+  # scale_y_continuous(
+  #   limits = c(1, 2),
+  #   expand = c(0, 0)
+  # ) +
+  theme_minimal() +
+  theme(
+    legend.position = "top", # Place legend at the top
+    legend.title = element_text(face = "bold"),
+    axis.title = element_text(face = "bold"),
+    plot.subtitle = element_text(hjust = 0.5),
+    plot.title = element_text(face = "bold", hjust = 0.5)
+  )
+
+
+```
+
+#### 2.2.2 Correlation between Drag Order and Mileage Estimate
+
+* **Aggregate Level**
+
+```{r fig.width=10, fig.height=6}
+summary_data_T<-summary_data_T%>%
+  mutate(food_mile.avg = case_when(
+    action.f=="Apples" ~ mean(dat$food_miles_treatment_1,na.rm=T),
+    action.f=="Bananas" ~ mean(dat$food_miles_treatment_4,na.rm=T),
+    action.f=="Soy_Milk" ~ mean(dat$food_miles_treatment_5, na.rm=T),
+    action.f=="Wine" ~ mean(dat$food_miles_treatment_6,na.rm=T),
+    action.f=="Milk" ~ mean(dat$food_miles_treatment_2,na.rm=T),
+    action.f=="Eggs" ~ mean(dat$food_miles_treatment_7,na.rm=T),
+    action.f=="Coffee" ~ mean(dat$food_miles_treatment_3,na.rm=T),
+    action.f=="Beef" ~ mean(dat$food_miles_treatment_8,na.rm=T)
+  ),
+    food_mile.geomean = case_when(
+      action.f == "Apples" ~ exp(mean(log(dat$food_miles_treatment_1), na.rm = TRUE)),  
+      action.f == "Bananas" ~ exp(mean(log(dat$food_miles_treatment_4), na.rm = TRUE)),
+      action.f == "Soy_Milk" ~ exp(mean(log(dat$food_miles_treatment_5), na.rm = TRUE)),
+      action.f == "Wine" ~ exp(mean(log(dat$food_miles_treatment_6), na.rm = TRUE)),
+      action.f == "Milk" ~ exp(mean(log(dat$food_miles_treatment_2), na.rm = TRUE)),
+      action.f == "Eggs" ~ exp(mean(log(dat$food_miles_treatment_7), na.rm = TRUE)),
+      action.f == "Coffee" ~ exp(mean(log(dat$food_miles_treatment_3), na.rm = TRUE)),
+      action.f == "Beef" ~ exp(mean(log(dat$food_miles_treatment_8), na.rm = TRUE))
+    )
+  )
+
+
+summary_data_C<-summary_data_C%>%
+  mutate(food_mile.avg = case_when(
+    action.f=="Apples" ~ mean(dat$food_miles_control_1,na.rm=T),
+    action.f=="Bananas" ~ mean(dat$food_miles_control_4,na.rm=T),
+    action.f=="Soy_Milk" ~ mean(dat$food_miles_control_5, na.rm=T),
+    action.f=="Wine" ~ mean(dat$food_miles_control_6,na.rm=T),
+    action.f=="Milk" ~ mean(dat$food_miles_control_2,na.rm=T),
+    action.f=="Eggs" ~ mean(dat$food_miles_control_7,na.rm=T),
+    action.f=="Coffee" ~ mean(dat$food_miles_control_3,na.rm=T),
+    action.f=="Beef" ~ mean(dat$food_miles_control_8,na.rm=T)
+  ),
+    food_mile.geomean = case_when(
+      action.f == "Apples" ~ exp(mean(log(dat$food_miles_control_1), na.rm = TRUE)),  
+      action.f == "Bananas" ~ exp(mean(log(dat$food_miles_control_4), na.rm = TRUE)),
+      action.f == "Soy_Milk" ~ exp(mean(log(dat$food_miles_control_5), na.rm = TRUE)),
+      action.f == "Wine" ~ exp(mean(log(dat$food_miles_control_6), na.rm = TRUE)),
+      action.f == "Milk" ~ exp(mean(log(dat$food_miles_control_2), na.rm = TRUE)),
+      action.f == "Eggs" ~ exp(mean(log(dat$food_miles_control_7), na.rm = TRUE)),
+      action.f == "Coffee" ~ exp(mean(log(dat$food_miles_control_3), na.rm = TRUE)),
+      action.f == "Beef" ~ exp(mean(log(dat$food_miles_control_8), na.rm = TRUE))
+    )
+  )
+
+
+p1<-ggplot(summary_data_T, aes(x = food_mile.geomean, y = order_mean, label = action.f)) +
+  geom_point(size = 3, color = "black") +
+  geom_text(vjust = -1, hjust = 1) +
+  theme_minimal() +
+  stat_cor(method = "pearson", label.x = 3, label.y = 0.15, size = 5, color = "black", digits = 3) +
+  labs(title = "Correlation between Drag Order and Mileage Estimate", subtitle = "Treatment Condition", x = "Food Mileage Estimate (Geometric Mean)", y = "Avg. Drag Order") +
+  theme(axis.title = element_text(face = "bold"), 
+        plot.subtitle = element_text(hjust = 0.5), 
+        plot.title = element_text(face = "bold", hjust = 0.5))+
+  geom_smooth(method = "lm", se = FALSE, color = "blue", linetype = "dashed")+  xlim(c(-700,1700)) 
+
+
+p2<-ggplot(summary_data_C, aes(x = food_mile.geomean, y = order_mean, label = action.f)) +
+  geom_point(size = 3, color = "black") +
+  geom_text(vjust = -1, hjust = 1) +
+  theme_minimal() +
+  stat_cor(method = "pearson", label.x = 3, label.y = 0.15, size = 5, color = "black", digits = 3) +
+  labs(title = "Correlation between Drag Order and Mileage Estimate", subtitle = "Control Condition", x = "Food Mileage Estimate (Geometric Mean)", y = "Avg. Drag Order") +
+  theme(axis.title = element_text(face = "bold"), 
+        plot.subtitle = element_text(hjust = 0.5), 
+        plot.title = element_text(face = "bold", hjust = 0.5))+
+  geom_smooth(method = "lm", se = FALSE, color = "blue", linetype = "dashed") +
+    xlim(c(-700,3100))
+p1+p2
+```
+
+* Results are robust to alternative approaches of handling untouched items, including coding them  as (Max+1) or excluding them.
+
+```{r}
+
+touch_order_analysis.long_MAX_T.Mile<-touch_order_analysis.long_MAX_T%>%
+  left_join(dat_T%>%select(ResponseId,food_miles_treatment_1:food_miles_treatment_8),by="ResponseId")%>%
+  mutate(food_mile = case_when(
+    action.f=="Apples" ~ food_miles_treatment_1,
+    action.f=="Bananas" ~ food_miles_treatment_4,
+    action.f=="Soy_Milk" ~ food_miles_treatment_5,
+    action.f=="Wine" ~ food_miles_treatment_6,
+    action.f=="Milk" ~ food_miles_treatment_2,
+    action.f=="Egg" ~ food_miles_treatment_7,
+    action.f=="Coffee" ~ food_miles_treatment_3,
+    action.f=="Beef" ~ food_miles_treatment_8
+  ),
+  food_mile.log=log(food_mile+1),
+  item.f=action.f)%>%left_join(initial.dat_Treatment%>%select(ResponseId,initial.actions_47:initial.actions_51),by="ResponseId")%>%
+  mutate(initial.rank=case_when(
+    item.f=="Apples" ~ initial.actions_46,
+    item.f=="Bananas" ~ initial.actions_47,
+    item.f=="Soy_Milk" ~ initial.actions_48,
+    item.f=="Wine" ~ initial.actions_49,
+    item.f=="Milk" ~ initial.actions_50,
+    item.f=="Egg" ~ initial.actions_51,
+    item.f=="Coffee" ~ initial.actions_52,
+    item.f=="Beef" ~ initial.actions_53,
+  ),
+  food_mile.log.z=scale(food_mile.log),
+  initial.rank=9-initial.rank,
+  initial.rank = relevel(factor(initial.rank), ref = 8))%>%
+  select(-c(initial.actions_47:initial.actions_51))
+
+
+
+M1.Treatment<-lmer(order~food_mile.log.z+initial.rank+(1|ResponseId)+(1|item.f), touch_order_analysis.long_MAX_T.Mile)
+
+touch_order_analysis.long_MAX_C.Mile<-touch_order_analysis.long_MAX_C%>%
+  left_join(dat_C%>%select(ResponseId,food_miles_control_1:food_miles_control_8),by="ResponseId")%>%
+  mutate(food_mile = case_when(
+    action.f=="Apples" ~ food_miles_control_1,
+    action.f=="Bananas" ~ food_miles_control_4,
+    action.f=="Soy_Milk" ~ food_miles_control_5,
+    action.f=="Wine" ~ food_miles_control_6,
+    action.f=="Milk" ~ food_miles_control_2,
+    action.f=="Egg" ~ food_miles_control_7,
+    action.f=="Coffee" ~ food_miles_control_3,
+    action.f=="Beef" ~ food_miles_control_8
+  ),
+  food_mile.log=log(food_mile+1),
+  item.f=action.f)%>%left_join(initial.dat_Control%>%select(ResponseId,initial.actions_50:initial.actions_53),by="ResponseId")%>%
+  mutate(initial.rank=case_when(
+    item.f=="Apples" ~ initial.actions_46,
+    item.f=="Bananas" ~ initial.actions_47,
+    item.f=="Soy_Milk" ~ initial.actions_48,
+    item.f=="Wine" ~ initial.actions_49,
+    item.f=="Milk" ~ initial.actions_50,
+    item.f=="Egg" ~ initial.actions_51,
+    item.f=="Coffee" ~ initial.actions_52,
+    item.f=="Beef" ~ initial.actions_53,
+  ),
+  food_mile.log.z=scale(food_mile.log),
+  initial.rank=9-initial.rank,
+  initial.rank = relevel(factor(initial.rank), ref = 8))%>%
+  select(-c(initial.actions_50:initial.actions_53))
+
+M1.Control<-lmer(order~food_mile.log.z+initial.rank+(1|ResponseId)+(1|item.f), touch_order_analysis.long_MAX_C.Mile)
+
+touch_order_analysis.long_Mile.Combined<-rbind(touch_order_analysis.long_MAX_T.Mile%>%select(-c(food_miles_treatment_1:food_miles_treatment_8)),touch_order_analysis.long_MAX_C.Mile%>%select(-c(food_miles_control_1:food_miles_control_8)))%>%
+  mutate(food_mile.log.nestedCtrl=case_when(condition=="Control"~ food_mile.log.z ,
+                                            TRUE ~ 0),
+         food_mile.log.nestedTreat=case_when(condition=="Treatment" ~ food_mile.log.z,
+                                            TRUE ~ 0))
+
+Interaction<-lmer(order~food_mile.log.z*condition+initial.rank+(1|ResponseId),touch_order_analysis.long_Mile.Combined)
+
+Interaction.itemRE<-lmer(order~food_mile.log.z*condition+initial.rank+(1|item.f)+(1|ResponseId),touch_order_analysis.long_Mile.Combined)
+
+Nested <-lmer(order~food_mile.log.nestedCtrl+food_mile.log.nestedTreat+condition+initial.rank+(1|ResponseId),touch_order_analysis.long_Mile.Combined)
+Nested.itemRE <-lmer(order~food_mile.log.nestedCtrl+food_mile.log.nestedTreat+condition+initial.rank+(1|item.f)+(1|ResponseId),touch_order_analysis.long_Mile.Combined)
+
+
+tab_model(M1.Treatment,M1.Control,Interaction,Interaction.itemRE,Nested,Nested.itemRE,
+          pred.labels = c("Intercept", "Food Mileage Estimate (Logged)","Condition [Treatment]","Food Mileage Estimate (Logged) x Condition [Treatment]"),
+          dv.labels = c("Treatment ","Control", "Interaction Model","Interaction Model (Item RE)","Nested", "Nested (Item RE)"))
+  
+```
+
+
+
+<!-- #### 2.2.3 Model-free visualization (Focal Items) - Excluding Un-dragged Actions -->
+
+```{r}
+
+# touch_order_analysis.long_NA_T.focal<-touch_order_analysis.long_NA_T %>%
+#   group_by(ResponseId)%>%
+#   arrange(order)%>%
+#   filter(action.f%in%c("Milk", "Egg","Coffee"))
+# 
+# summary_data_T.NA <- touch_order_analysis.long_NA_T.focal%>%
+#   dplyr::group_by(condition, action.f) %>%
+#   summarize(order_mean = mean(order, na.rm = TRUE),
+#             order_sd = sd(order, na.rm = TRUE),
+#             n = n(),
+#             se = order_sd / sqrt(n),  # Standard error
+#             .groups = "drop")
+# 
+# 
+# touch_order_analysis.long_NA_C.focal<-touch_order_analysis.long_NA_C %>%
+#   group_by(ResponseId)%>%
+#   arrange(order)%>%
+#   filter(action.f%in%c("Milk", "Egg","Coffee"))
+# 
+# summary_data_C.NA <- touch_order_analysis.long_NA_C.focal%>%
+#   dplyr::group_by(condition, action.f) %>%
+#   summarize(order_mean = mean(order, na.rm = TRUE),
+#             order_sd = sd(order, na.rm = TRUE),
+#             n = n(),
+#             se = order_sd / sqrt(n),  # Standard error
+#             .groups = "drop")
+# 
+# # Combine summary data for both conditions
+# summary_data_combined.NA <- bind_rows(summary_data_T.NA, summary_data_C.NA)
+# 
+# # Create the plot
+# ggplot(summary_data_combined.NA, aes(x = condition, y = order_mean, group = action.f, color = action.f)) +
+#   geom_line(linewidth = 1) +
+#   geom_point(size = 3) +
+#   geom_errorbar(
+#     aes(
+#       ymin = order_mean - se,
+#       ymax = order_mean + se
+#     ),
+#     width = 0.2
+#   ) +
+#   # scale_color_manual(
+#   #   values = c("WFH3" = "blue", "Carpool5" = "red", "default" = "gray"),
+#   #   breaks = c("WFH3", "Carpool5"), # Include only WFH3 and Carpool5 in the legend
+#   #   name = "Action" # Legend title
+#   # ) +
+#   labs(
+#     x = "Condition",
+#     y = "Mean ± SE Drag Order",
+#     title = "Mean Drag Order by Condition"
+#   ) +
+#   # scale_x_discrete(labels = c("A" = "Frequency", "B" = "Intensity")) +
+#   # scale_y_continuous(
+#   #   limits = c(1, 2),
+#   #   expand = c(0, 0)
+#   # ) +
+#   theme_minimal() +
+#   theme(
+#     legend.position = "top", # Place legend at the top
+#     legend.title = element_text(face = "bold"),
+#     axis.title = element_text(face = "bold"),
+#     plot.subtitle = element_text(hjust = 0.5),
+#     plot.title = element_text(face = "bold", hjust = 0.5)
+#   )
+# 
+# drag_order_analysis.long_combined_NA%>%
+#   group_by(condition,action.f)%>%
+#   summarize(mean=mean(order))
+
+
+```
+
+
+#### 2.2.3 Model-free visualization (Focal Items)
+
+* The following plot illustrates the mean and se of drag order for the three focal action, grouped by condition. 
+
+<!-- * freq. condition: carpool5<WFH3 -->
+<!-- * intensity condition: carpool5>WFH3 -->
+
+
+```{r}
+
+# touch_order_analysis.long_T.focal<-touch_order_analysis.long_T %>%
+#   group_by(ResponseId)%>%
+#   arrange(order)%>%
+#   filter(action.f%in%c("Milk", "Egg","Coffee"))
+
+summary_data_T <- touch_order_analysis.long_MAX_T%>%
+  dplyr::group_by(condition, action.f) %>%
+  summarize(order_mean = mean(order, na.rm = TRUE),
+            order_sd = sd(order, na.rm = TRUE),
+            n = n(),
+            se = order_sd / sqrt(n),  # Standard error
+            .groups = "drop")
+
+
+# touch_order_analysis.long_C.focal<-touch_order_analysis.long_C %>%
+#   group_by(ResponseId)%>%
+#   arrange(order)%>%
+#   filter(action.f%in%c("Milk", "Egg","Coffee"))
+
+summary_data_C <- touch_order_analysis.long_MAX_C%>%
+  dplyr::group_by(condition, action.f) %>%
+  summarize(order_mean = mean(order, na.rm = TRUE),
+            order_sd = sd(order, na.rm = TRUE),
+            n = n(),
+            se = order_sd / sqrt(n),  # Standard error
+            .groups = "drop")
+
+# Combine summary data for both conditions
+summary_data_combined <- bind_rows(summary_data_T, summary_data_C)
+
+# Create the plot
+ggplot(summary_data_combined%>%filter(action.f%in%c("Milk","Egg","Coffee")), aes(x = condition, y = order_mean, group = action.f, color = action.f)) +
+  geom_line(linewidth = 1) +
+  geom_point(size = 3) +
+  geom_errorbar(
+    aes(
+      ymin = order_mean - se,
+      ymax = order_mean + se
+    ),
+    width = 0.2
+  ) +
+  # scale_color_manual(
+  #   values = c("WFH3" = "blue", "Carpool5" = "red", "default" = "gray"),
+  #   breaks = c("WFH3", "Carpool5"), # Include only WFH3 and Carpool5 in the legend
+  #   name = "Action" # Legend title
+  # ) +
+  labs(
+    x = "Condition",
+    y = "Mean ± SE Drag Order",
+    title = "Mean Drag Order by Condition"
+  ) +
+  # scale_x_discrete(labels = c("A" = "Frequency", "B" = "Intensity")) +
+  # scale_y_continuous(
+  #   limits = c(1, 2),
+  #   expand = c(0, 0)
+  # ) +
+  theme_minimal() +
+  theme(
+    legend.position = "top", # Place legend at the top
+    legend.title = element_text(face = "bold"),
+    axis.title = element_text(face = "bold"),
+    plot.subtitle = element_text(hjust = 0.5),
+    plot.title = element_text(face = "bold", hjust = 0.5)
+  )
+
+
+```
+
+
+#### 2.2.4 Model Testing (Focal Actions)
+
+
+* **Model specification:** To examine whether the drag order (see DV coding in the next note) of **thre focal items** differed by condition, I conducted a linear mixed-effects model predicting drag order based on condition, action, and their interaction, **restricted to the thre focal items**. A random effect for subjects was included. 
+
+* **Two Models:**  I ran two models: one where the untouched actions for each respondent was **coded as 8**, another where untouched actions were excluded.
+
+* **Other**: The condition R2 for the model where the un-dragged item is excluded is NA.
+
+```{r}
+touch_order_analysis.long_T.focal<-touch_order_analysis.long_T%>%
+  filter(action.f%in%c("Milk", "Egg","Coffee"))
+touch_order_analysis.long_C.focal<-touch_order_analysis.long_C%>%
+  filter(action.f%in%c("Milk", "Egg","Coffee"))
+
+touch_order_analysis.long_T.focal$condition<-"Treatment"
+touch_order_analysis.long_C.focal$condition<-"Control"
+
+touch_order_analysis.long_combined.focal<-rbind(touch_order_analysis.long_T.focal,touch_order_analysis.long_C.focal)
+
+touch_order_model<-lmer(order~condition+(1|ResponseId),touch_order_analysis.long_combined.focal)
+
+# touch_order_analysis.long_combined.focal.test<-touch_order_analysis.long_combined.focal%>%
+#   left_join(Distance_firstpass.df.combined%>%select(attribute,ResponseId,action.f),by=c("action.f","ResponseId"))
+# touch_order_model.test<-lmer(order~condition*action.f+attribute+(1|ResponseId),touch_order_analysis.long_combined.focal.test)
+# summary(touch_order_model.test)
+
+```
+
+
+```{r}
+
+
+
+touch_order_analysis.long_MAX_C$condition<-"Control"
+touch_order_analysis.long_MAX_T$condition<-"Treatment"
+drag_order_analysis.long_combined_MAX<-rbind(touch_order_analysis.long_MAX_C,touch_order_analysis.long_MAX_T)%>%
+  filter(action.f%in%c("Milk", "Egg","Coffee"))
+
+
+touch_order_analysis.long_NA_C$condition<-"Control"
+touch_order_analysis.long_NA_T$condition<-"Treatment"
+drag_order_analysis.long_combined_NA<-rbind(touch_order_analysis.long_NA_C,touch_order_analysis.long_NA_T)%>%
+  filter(action.f%in%c("Milk", "Egg","Coffee"))
+
+touch_order_model_NA<-lmer(order~condition+(1|ResponseId),drag_order_analysis.long_combined_NA)
+touch_order_model_MAX<-lmer(order~condition+(1|ResponseId),drag_order_analysis.long_combined_MAX)
+
+cat("After dropping untouched actions, the number of observation in the dataset:")
+table(drag_order_analysis.long_combined_NA$condition,drag_order_analysis.long_combined_NA$action.f)
+
+```
+
+```{r}
+
+tab_model(touch_order_model,touch_order_model_MAX,touch_order_model_NA,
+          pred.labels = c("Intercept", "Condition [Treatment]"),
+          dv.labels = c("Drag Order (Untouched = 8)", "Untouched = Max+1","Untouched Excluded"))
+
+touch_order_model.Int<-lmer(order~condition*action.f+(1|ResponseId),touch_order_analysis.long_combined.focal)
+touch_order_model_NA.Int<-lmer(order~condition*action.f+(1|ResponseId),drag_order_analysis.long_combined_NA)
+touch_order_model_MAX.Int<-lmer(order~condition*action.f+(1|ResponseId),drag_order_analysis.long_combined_MAX)
+
+tab_model(touch_order_model.Int,touch_order_model_MAX.Int,touch_order_model_NA.Int,
+          pred.labels = c("Intercept", "Condition [Treatment]", "Action [Egg]","Action [Milk]", "Condition [Treatment] × Action [Egg]","Condition [Treatment] × Action [Milk]" ),
+          dv.labels = c("Drag Order (Untouched = 8)", "Untouched = Max+1","Untouched Excluded"))
+
+```
+
+
+##### ANOVA
+
+* **Un-dragged = 8**
+
+```{r}
+anova(touch_order_model.Int)
+```
+
+* **NA=Max+1**
+
+```{r}
+anova(touch_order_model_MAX.Int)
+```
+
+* **Un-dragged Excluded**
+
+```{r}
+anova(touch_order_model_NA.Int)
+```
+
+
+###  2.3 DV2: Drag Distance 
+
+<!-- * **Focuses exclusively on the first drag:** While it is possible to calculate and model the distance for each instance an action is dragged and dropped, we simplify the analysis by retaining only the first drag-and-drop instance for each respondent. This is is justified by prior analyses showing that multiple drag-and-drop instances are rare. I also did  an alternative analysis using the mean distance across all drag-and-drop instances. The results below were consistent. -->
+
+* **Coding of Distance:**
+  *  After each dragging action, the distance is calculated as **Current Position - Last Position** of the dragged action. Negative values indicate that the action was ranked up (e.g., moved from 2nd place to the 1st place), and positive values indicate that the action is ranked down (e.g., moved from 1st place to the second place). Actions that are not dragged for each respondent are assigned a distance of 0
+
+#### 2.3.0 Distribution of Drag Distance
+
+<!-- * A total of 132 dragging actions were recorded across 23 respondents (mean = 5.7 actions per respondent). Of these, 102 dragging actions (77.3%) resulted in the dragged item being ranked higher. -->
+
+```{r}
+
+# length(unique(Distance_T$ResponseId))
+# table(Distance_T$move_direction)
+
+```
+
+* **Distribution of Drag Distance**
+
+```{r}
+Distance_T.cleanup<-Distance_T%>%
+  separate(timing, into = c("drag_time", "drop_time"), sep = ", ", convert = TRUE)%>%
+   mutate(
+    distance_46 = current_46 - last_46,
+    distance_47 = current_47 - last_47,
+    distance_48 = current_48 - last_48,
+    distance_49 = current_49 - last_49,
+    distance_50 = current_50 - last_50,
+    distance_51 = current_51 - last_51,
+    distance_52 = current_52 - last_52,
+    distance_53 = current_53 - last_53,
+    DD_diff = drop_time - drag_time,
+    condition="Treatment"
+  ) %>%
+  select(
+    drag_time, DD_diff, distance_46, distance_47, distance_48, distance_49,
+    distance_50, distance_51, distance_52, distance_53, order, action.f, step,
+    ResponseId, condition
+  )
+
+Distance_T.cleanup<-Distance_T.cleanup%>%
+  group_by(ResponseId)%>%
+  arrange(step)%>%
+  filter(!duplicated(action.f))%>%
+  ungroup()  # Analyze only the first time an action is drag and dropped.
+
+unique_ResponseIds_T <- Distance_T %>%
+  distinct(ResponseId) %>%
+  pull(ResponseId) # Extract as a vector
+
+Distance_T.cleanup.df <- expand.grid(ResponseId = unique_ResponseIds_T,  action.f = c("Apples","Bananas","Soy_Milk","Wine","Milk","Egg","Coffee","Beef"))
+
+
+Distance_T.cleanup.df<-Distance_T.cleanup.df%>%
+  left_join(Distance_T.cleanup%>%select(ResponseId,action.f,distance_46, distance_47, distance_48, distance_49,distance_50, distance_51, distance_52, distance_53,drag_time,DD_diff,condition),by=c("ResponseId","action.f"))
+
+
+Distance_T.cleanup.df<-Distance_T.cleanup.df%>%
+  arrange(ResponseId)%>%
+  mutate(distance=case_when(action.f=="Egg" ~ distance_51,
+                            action.f=="Milk" ~ distance_50,
+                            action.f=="Coffee" ~ distance_52,
+                            action.f=="Apples" ~ distance_46,
+                            action.f=="Bananas" ~ distance_47,
+                            action.f=="Soy_Milk" ~ distance_48,
+                            action.f=="Wine" ~ distance_49,
+                            action.f=="Beef" ~ distance_53),
+         distance=case_when(is.na(distance)~0, # actions that are not moved get a distance of 0
+                            TRUE ~ distance),
+         distance.abs=abs(distance))
+
+Distance_C.cleanup<-Distance_C%>%
+  separate(timing, into = c("drag_time", "drop_time"), sep = ", ", convert = TRUE)%>%
+  mutate(
+    distance_46 = current_46 - last_46,
+    distance_47 = current_47 - last_47,
+    distance_48 = current_48 - last_48,
+    distance_49 = current_49 - last_49,
+    distance_50 = current_50 - last_50,
+    distance_51 = current_51 - last_51,
+    distance_52 = current_52 - last_52,
+    distance_53 = current_53 - last_53,
+    DD_diff = drop_time - drag_time,
+    condition= "Control"
+  ) %>%
+  select(
+    drag_time, DD_diff, distance_46, distance_47, distance_48, distance_49,
+    distance_50, distance_51, distance_52, distance_53, order, action.f, step,
+    ResponseId, condition
+  )
+
+
+
+Distance_C.cleanup<-Distance_C.cleanup%>%
+  group_by(ResponseId)%>%
+  arrange(step)%>%
+  filter(!duplicated(action.f))%>% #analyze only first drag and drop for each moved item
+  ungroup()
+
+unique_ResponseIds_C <- Distance_C %>%
+  distinct(ResponseId) %>%
+  pull(ResponseId) # Extract as a vector
+
+Distance_C.cleanup.df <- expand.grid(ResponseId = unique_ResponseIds_C,  action.f = c("Apples","Bananas","Soy_Milk","Wine","Milk","Egg","Coffee","Beef"))
+
+
+Distance_C.cleanup.df<-Distance_C.cleanup.df%>%
+  left_join(Distance_C.cleanup%>%select(ResponseId,action.f,distance_46, distance_47, distance_48, distance_49,distance_50, distance_51, distance_52, distance_53,drag_time,DD_diff,condition),by=c("ResponseId","action.f"))
+
+Distance_C.cleanup.df<-Distance_C.cleanup.df%>%
+  arrange(ResponseId)%>%
+  mutate(distance=case_when(action.f=="Egg" ~ distance_51,
+                            action.f=="Milk" ~ distance_50,
+                            action.f=="Coffee" ~ distance_52,
+                            action.f=="Apples" ~ distance_46,
+                            action.f=="Bananas" ~ distance_47,
+                            action.f=="Soy_Milk" ~ distance_48,
+                            action.f=="Wine" ~ distance_49,
+                            action.f=="Beef" ~ distance_53),
+         distance=case_when(is.na(distance)~0, # actions that are not moved get a distance of 0
+                            TRUE ~ distance),
+         distance.abs=abs(distance))
+
+```
+
+
+```{r}
+summary_stats_T <- Distance_T.cleanup.df %>%
+  group_by(action.f) %>%
+  summarize(
+    mean_distance = mean(distance, na.rm = TRUE),
+    median_distance = median(distance, na.rm = TRUE)
+  )
+
+
+p1<-ggplot(Distance_T.cleanup.df,
+       aes(x = distance, fill = action.f)) +
+  geom_histogram(binwidth = 1, alpha = 0.3, position = "identity") +
+  # scale_fill_manual(values = c("Carpool5" = "grey30", "WFH3" = "orange")) +
+  labs(
+    title = "Distribution of Drag Distance - Treatment Condition",
+    x = "Distance",
+    y = "Count",
+    fill = "Action"
+  ) +
+  theme_minimal()
+
+summary_stats_C <- Distance_C.cleanup.df %>%
+  group_by(action.f) %>%
+  summarize(
+    mean_distance = mean(distance, na.rm = TRUE),
+    median_distance = median(distance, na.rm = TRUE)
+  )
+
+
+p2<-ggplot(Distance_C.cleanup.df,
+       aes(x = distance, fill = action.f)) +
+  geom_histogram(binwidth = 1, alpha = 0.3, position = "identity") +
+  # scale_fill_manual(values = c("Carpool5" = "grey30", "WFH3" = "orange")) +
+  labs(
+    title = "Distribution of Drag Distance - Control Condition",
+    x = "Distance",
+    y = "Count",
+    fill = "Action"
+  ) +
+  theme_minimal()
+
+p1+p2
+```
+
+#### 2.3.1 Correlation between Drag Distance and Mileage Estimate
+
+```{r fig.width=10, fig.height=6}
+summary_stats_T <-summary_stats_T%>%
+  mutate(food_mile.avg = case_when(
+    action.f=="Apples" ~ mean(dat$food_miles_treatment_1,na.rm=T),
+    action.f=="Bananas" ~ mean(dat$food_miles_treatment_4,na.rm=T),
+    action.f=="Soy_Milk" ~ mean(dat$food_miles_treatment_5, na.rm=T),
+    action.f=="Wine" ~ mean(dat$food_miles_treatment_6,na.rm=T),
+    action.f=="Milk" ~ mean(dat$food_miles_treatment_2,na.rm=T),
+    action.f=="Eggs" ~ mean(dat$food_miles_treatment_7,na.rm=T),
+    action.f=="Coffee" ~ mean(dat$food_miles_treatment_3,na.rm=T),
+    action.f=="Beef" ~ mean(dat$food_miles_treatment_8,na.rm=T)
+  ),
+    food_mile.geomean = case_when(
+      action.f == "Apples" ~ exp(mean(log(dat$food_miles_treatment_1), na.rm = TRUE)),  
+      action.f == "Bananas" ~ exp(mean(log(dat$food_miles_treatment_4), na.rm = TRUE)),
+      action.f == "Soy_Milk" ~ exp(mean(log(dat$food_miles_treatment_5), na.rm = TRUE)),
+      action.f == "Wine" ~ exp(mean(log(dat$food_miles_treatment_6), na.rm = TRUE)),
+      action.f == "Milk" ~ exp(mean(log(dat$food_miles_treatment_2), na.rm = TRUE)),
+      action.f == "Eggs" ~ exp(mean(log(dat$food_miles_treatment_7), na.rm = TRUE)),
+      action.f == "Coffee" ~ exp(mean(log(dat$food_miles_treatment_3), na.rm = TRUE)),
+      action.f == "Beef" ~ exp(mean(log(dat$food_miles_treatment_8), na.rm = TRUE))
+    ))
+p1<-ggplot(summary_stats_T, aes(x = food_mile.geomean, y = -mean_distance, label = action.f)) +
+  geom_point(size = 3, color = "black") +
+  geom_text(vjust = -1, hjust = 1) +
+  theme_minimal() +
+  stat_cor(method = "pearson", label.x = 3, label.y = 0.15, size = 5, color = "black", digits = 3) +
+  labs(title = "Drag Distance", subtitle = "Treatment Condition", x = "Mileage Estimate (Geometric Mean)", y = "Avg. Drag Distance") +
+  theme(axis.title = element_text(face = "bold"), 
+        plot.subtitle = element_text(hjust = 0.5), 
+        plot.title = element_text(face = "bold", hjust = 0.5))+
+  geom_smooth(method = "lm", se = FALSE, color = "blue", linetype = "dashed") +  xlim(c(-700,1700)) 
+
+summary_stats_C <-summary_stats_C%>%
+  mutate(food_mile.avg = case_when(
+    action.f=="Apples" ~ mean(dat$food_miles_control_1,na.rm=T),
+    action.f=="Bananas" ~ mean(dat$food_miles_control_4,na.rm=T),
+    action.f=="Soy_Milk" ~ mean(dat$food_miles_control_5, na.rm=T),
+    action.f=="Wine" ~ mean(dat$food_miles_control_6,na.rm=T),
+    action.f=="Milk" ~ mean(dat$food_miles_control_2,na.rm=T),
+    action.f=="Eggs" ~ mean(dat$food_miles_control_7,na.rm=T),
+    action.f=="Coffee" ~ mean(dat$food_miles_control_3,na.rm=T),
+    action.f=="Beef" ~ mean(dat$food_miles_control_8,na.rm=T)
+  ),
+    food_mile.geomean = case_when(
+      action.f == "Apples" ~ exp(mean(log(dat$food_miles_control_1), na.rm = TRUE)),  
+      action.f == "Bananas" ~ exp(mean(log(dat$food_miles_control_4), na.rm = TRUE)),
+      action.f == "Soy_Milk" ~ exp(mean(log(dat$food_miles_control_5), na.rm = TRUE)),
+      action.f == "Wine" ~ exp(mean(log(dat$food_miles_control_6), na.rm = TRUE)),
+      action.f == "Milk" ~ exp(mean(log(dat$food_miles_control_2), na.rm = TRUE)),
+      action.f == "Eggs" ~ exp(mean(log(dat$food_miles_control_7), na.rm = TRUE)),
+      action.f == "Coffee" ~ exp(mean(log(dat$food_miles_control_3), na.rm = TRUE)),
+      action.f == "Beef" ~ exp(mean(log(dat$food_miles_control_8), na.rm = TRUE))
+    )
+  )
+
+
+p2<-ggplot(summary_stats_C, aes(x = food_mile.geomean, y = -mean_distance, label = action.f)) +
+  geom_point(size = 3, color = "black") +
+  geom_text(vjust = -1, hjust = 1) +
+  theme_minimal() +
+  stat_cor(method = "pearson", label.x = 3, label.y = 0.15, size = 5, color = "black", digits = 3) +
+  labs(title = "Drag Distance", subtitle = "Control Condition", x = "Mileage Estimate (Geometric Mean)", y = "Avg. Drag Distance") +
+  theme(axis.title = element_text(face = "bold"), 
+        plot.subtitle = element_text(hjust = 0.5), 
+        plot.title = element_text(face = "bold", hjust = 0.5))+
+  geom_smooth(method = "lm", se = FALSE, color = "blue", linetype = "dashed") +  xlim(c(-700,3100)) 
+p1+p2
+
+
+```
+
+```{r}
+
+# table(Distance_C$move_direction)
+# 106/(24+106) # 0.815
+
+Distance_T.cleanup.df<-Distance_T.cleanup.df%>%
+  left_join(dat_T%>%select(ResponseId,food_miles_treatment_1:food_miles_treatment_8),by="ResponseId")%>%
+  mutate(food_mile = case_when(
+    action.f=="Apples" ~ food_miles_treatment_1,
+    action.f=="Bananas" ~ food_miles_treatment_4,
+    action.f=="Soy_Milk" ~ food_miles_treatment_5,
+    action.f=="Wine" ~ food_miles_treatment_6,
+    action.f=="Milk" ~ food_miles_treatment_2,
+    action.f=="Egg" ~ food_miles_treatment_7,
+    action.f=="Coffee" ~ food_miles_treatment_3,
+    action.f=="Beef" ~ food_miles_treatment_8
+  ),
+  food_mile.log=log(food_mile+1),
+  item.f=action.f)%>%left_join(initial.dat_Treatment%>%select(ResponseId,initial.actions_47:initial.actions_51),by="ResponseId")%>%
+  mutate(initial.rank=case_when(
+    item.f=="Apples" ~ initial.actions_46,
+    item.f=="Bananas" ~ initial.actions_47,
+    item.f=="Soy_Milk" ~ initial.actions_48,
+    item.f=="Wine" ~ initial.actions_49,
+    item.f=="Milk" ~ initial.actions_50,
+    item.f=="Egg" ~ initial.actions_51,
+    item.f=="Coffee" ~ initial.actions_52,
+    item.f=="Beef" ~ initial.actions_53,
+  ),
+  initial.rank=9-initial.rank,
+  initial.rank = relevel(factor(initial.rank), ref = 8),
+  food_mile.log.z=scale(food_mile.log))%>%
+  select(-c(initial.actions_47:initial.actions_51))
+
+Distance_C.cleanup.df<-Distance_C.cleanup.df%>%left_join(dat_C%>%select(ResponseId,food_miles_control_1:food_miles_control_8),by="ResponseId")%>%
+  mutate(food_mile = case_when(
+    action.f=="Apples" ~ food_miles_control_1,
+    action.f=="Bananas" ~ food_miles_control_4,
+    action.f=="Soy_Milk" ~ food_miles_control_5,
+    action.f=="Wine" ~ food_miles_control_6,
+    action.f=="Milk" ~ food_miles_control_2,
+    action.f=="Egg" ~ food_miles_control_7,
+    action.f=="Coffee" ~ food_miles_control_3,
+    action.f=="Beef" ~ food_miles_control_8
+  ),
+  food_mile.log=log(food_mile+1),
+  item.f=action.f)%>%left_join(initial.dat_Control%>%select(ResponseId,initial.actions_50:initial.actions_53),by="ResponseId")%>%
+  mutate(initial.rank=case_when(
+    action.f=="Apples" ~ initial.actions_46,
+    action.f=="Bananas" ~ initial.actions_47,
+    action.f=="Soy_Milk" ~ initial.actions_48,
+    action.f=="Wine" ~ initial.actions_49,
+    action.f=="Milk" ~ initial.actions_50,
+    action.f=="Egg" ~ initial.actions_51,
+    action.f=="Coffee" ~ initial.actions_52,
+    action.f=="Beef" ~ initial.actions_53,
+  ),
+  initial.rank=9-initial.rank,
+  initial.rank = relevel(factor(initial.rank), ref = 8),
+  food_mile.log.z=scale(food_mile.log))%>%
+  select(-c(initial.actions_50:initial.actions_53))
+
+Distance_T.cleanup.df$condition<-"Treatment"
+Distance_C.cleanup.df$condition<-"Control"
+```
+
+
+
+```{r}
+M1.Treatment<-lmer(-distance~food_mile.log.z+initial.rank+(1|ResponseId)+(1|item.f),Distance_T.cleanup.df)
+M1.Control<-lmer(-distance~food_mile.log.z+initial.rank+(1|ResponseId)+(1|item.f),Distance_C.cleanup.df)
+
+Distance_Combined<-rbind(Distance_T.cleanup.df%>%select(-c(food_miles_treatment_1:food_miles_treatment_8)),Distance_C.cleanup.df%>%select(-c(food_miles_control_1:food_miles_control_8)))%>%
+  mutate(food_mile.log.nestedCtrl=case_when(condition=="Control"~ food_mile.log.z,
+                                            TRUE ~ 0),
+         food_mile.log.nestedTreat=case_when(condition=="Treatment" ~ food_mile.log.z,
+                                            TRUE ~ 0),
+         )
+
+
+Interaction<-lmer(-distance~food_mile.log.z*condition+initial.rank+(1|ResponseId)+(1|action.f),Distance_Combined)
+Nested <-lmer(-distance~food_mile.log.nestedCtrl+food_mile.log.nestedTreat+condition+initial.rank+(1|ResponseId)+(1|action.f),Distance_Combined)
+                         
+tab_model(M1.Treatment,M1.Control,Interaction,Nested,pred.labels = c("Intercept", "Mileage Estimate (Logged)","Condition [Treatment]", "Mileage Estimate (Logged) x Condition [Treatment]" ),
+          dv.labels = c("Treatment","Control","Combined Dataset","Nested")
+          )
+```
+
+
+#### 2.3.2 Model-Free Visualization (Focal Items)
+
+```{r}
+
+Distance_cleanup.df.combined <- rbind(
+    Distance_T.cleanup.df %>% select(-c(food_miles_treatment_1:food_miles_treatment_8)),
+    Distance_C.cleanup.df %>% select(-c(food_miles_control_1:food_miles_control_8))
+)
+
+summary_distance_data <- Distance_cleanup.df.combined %>%
+  mutate(condition=as.factor(condition))%>%
+  group_by(condition, action.f) %>%
+  summarize(
+    distance_mean = -mean(distance, na.rm = TRUE),
+    distance_sd = sd(distance, na.rm = TRUE),
+    n = n(),
+    se = distance_sd / sqrt(n),
+    .groups = "drop"
+  )
+
+ggplot(summary_distance_data%>%filter(action.f%in%c("Egg","Coffee","Milk")), aes(x = condition, y = distance_mean, group = action.f, color = action.f)) +
+  geom_line(linewidth = 1) +
+  geom_point(size = 3) +
+  geom_errorbar(
+    aes(
+      ymin = distance_mean - se,
+      ymax = distance_mean + se
+    ),
+    width = 0.1
+  ) +
+  # scale_color_manual(
+  #   values = c("WFH3" = "blue", "Carpool5" = "red"),
+  #   breaks = c("WFH3", "Carpool5"), # Include only WFH3 and Carpool5 in the legend
+  #   name = "Action" # Legend title
+  # ) +
+  labs(
+    x = "Condition",
+    y = "Mean ± SE Distance",
+    title = "Mean Distance by Condition"
+  ) +
+  theme_minimal() +
+  theme(
+    legend.position = "top", # Place legend at the top
+    legend.title = element_text(face = "bold"),
+    axis.title = element_text(face = "bold"),
+    plot.subtitle = element_text(hjust = 0.5),
+    plot.title = element_text(face = "bold", hjust = 0.5)
+  )
+  # scale_x_discrete(labels = c("0" = "Frequency", "1" = "Intensity"))
+
+
+
+# coffee least, egg second , milk first
+
+```
+
+
+#### 2.3.3 Model Testing (Focal Items)
+
+```{r}
+
+touch_distance_model<-lmer(-distance~condition+(1|ResponseId),Distance_cleanup.df.combined%>%filter(action.f%in%c("Egg","Coffee","Milk")))
+touch_distance_model.int<-lmer(-distance~condition*action.f+(1|ResponseId),Distance_cleanup.df.combined%>%filter(action.f%in%c("Egg","Coffee","Milk")))
+tab_model(touch_distance_model,touch_distance_model.int,
+          pred.labels = c("Intercept", "Condition [Treatment]","Action [Egg]", "Action [Coffee]", "Condition [Treatment] × Action [Egg]","Condition [Treatment] × Action [Coffee]"),
+          dv.labels = c("Condition Main Effect","Interaction"))
+```
+
+##### ANOVA
+
+```{r}
+anova(touch_distance_model)
+```
+
+```{r}
+anova(touch_distance_model.int)
+```
+
+# DROPT Analysis for Manuscript
+
+```{r}
+
+
+ggplot(touch_order_analysis.long_Mile.Combined, aes(x = condition, y = log(food_mile))) +
+  geom_violin( trim = FALSE, fill = "skyblue", color = "black") +
+  stat_summary(fun = mean, geom = "point", shape = 20, size = 3, color = "red") +
+  facet_wrap(~ item.f, scales = "free") +
+  labs(title = "Violin Plot of Food Miles by Condition and Item",
+       x = "Condition",
+       y = "Food Miles") +
+  theme_minimal()
+
+# ggplot(drag_and_drop_count_long.Mile.Combined %>% filter(action.f == "Coffee"), aes(x = condition, y = food_mile, fill = condition)) +
+#   geom_violin(alpha = 0.5, trim = FALSE) +
+#   scale_y_continuous(trans = "log10", labels = scales::comma_format(), breaks = scales::trans_breaks("log10", function(x) 10^x)) +
+#   scale_x_discrete(limits = c("Control", "Treatment")) +
+#   stat_compare_means(comparisons = list(c("Control", "Treatment")), method = "t.test", label = "p.signif", color = "darkblue") +
+#   scale_fill_manual(values = c("Control" = "lightblue", "Treatment" = "darkblue")) +
+#   labs(x = "Condition", y = "Food Miles (Log Scaled)", fill = "Condition") +
+#   theme_minimal() +
+#   geom_jitter(width = 0.1, alpha = 0.5, color = "black") +
+#   theme(legend.position = "none")+
+#   geom_text(data = drag_and_drop_count_long.Mile.Combined %>%
+#               filter(action.f == "Coffee") %>%
+#               group_by(condition) %>%
+#               summarise(mean_FM = mean(food_mile, na.rm = TRUE)),
+#             aes(x = condition, y = 17000, label = paste0("Mean = ", round(mean_FM, 2))),
+#             size = 4, color = "darkblue")
+
+```
+
+## Drag Distance 
+
+### All Items 
+
+* A random intercept for items was included to account for the multilevel structure of the data and correct for correlated error terms due to repeated measurements within items.
+* Empirically, this random effect explained variance and improved model fit.
+* Results remained consistent when using a log10 transformation instead of the natural log.
+
+#### Interaction Models
+
+* All M1 models include an item-level random intercept , whereas M2 models exclude this term.
+
+```{r}
+Interaction.M1<-lmer(-distance~food_mile.log.z*condition+initial.rank+(1|ResponseId)+(1|action.f),Distance_Combined)
+Interaction.M2<-lmer(-distance~food_mile.log.z*condition+initial.rank+(1|ResponseId),Distance_Combined)
+
+Nested.M1 <-lmer(-distance~food_mile.log.nestedCtrl+food_mile.log.nestedTreat+condition+initial.rank+(1|ResponseId)+(1|action.f),Distance_Combined)
+Nested.M2 <-lmer(-distance~food_mile.log.nestedCtrl+food_mile.log.nestedTreat+condition+initial.rank+(1|ResponseId),Distance_Combined)
+                         
+tab_model(Interaction.M1,Interaction.M2,pred.labels = c("Intercept", "Food Mileage.log_e.z","Condition [Treatment]","Initial Rank [1]","Initial Rank [2]","Initial Rank [3]","Initial Rank [4]","Initial Rank [5]","Initial Rank [6]","Initial Rank [7]", "Food Mileage.log_e.z : Condition [Treatment]"),
+          dv.labels = c("Interaction Model M1","Interaction Model M2"))
+```
+
+#### Nested Models
+
+```{r}
+tab_model(Nested.M1,Nested.M2,pred.labels = c("Intercept", "Food Mileage.log_e.z [Nested in Ctrl]","Food Mileage.log_e.z [Nested in Treat]","Condition [Treatment]","Initial Rank [1]","Initial Rank [2]","Initial Rank [3]","Initial Rank [4]","Initial Rank [5]","Initial Rank [6]","Initial Rank [7]"),
+          dv.labels = c("Nested Model M1","Nested Model M2"))
+
+  
+```
+
+### Focal Items
+
+* All M1 models below include an item-level random intercept , whereas M2 models exclude this term.
+
+* These models limit the analysis to focal items (Egg, Milk, Coffee) by setting the food mileage variable to zero for all other items. This isolates the effect of food mileage when the item is a focal one (I think?)
+  * **Is this the right approach?** 
+
+
+* When just zooming in analysis on the focal items, the beta estimates are stronger..
+
+* Results remained consistent when using a log10 transformation instead of the natural log.
+  
+#### Interaction Models
+
+```{r}
+
+Distance_Combined<-Distance_Combined%>%
+  mutate(
+    focal_contrast=case_when(
+      action.f%in%c("Egg","Coffee","Milk")&condition=="Treatment"~1,
+      action.f%in%c("Egg","Coffee","Milk")&condition=="Control"~-1, TRUE~0),
+    food_mile.log.nestedCtrl.focal=case_when(
+    item.f%in%c("Egg","Milk","Coffee") ~ food_mile.log.nestedCtrl,
+    TRUE ~ 0),
+    food_mile.log.nestedTreat.focal=case_when(
+    item.f%in%c("Egg","Milk","Coffee") ~ food_mile.log.nestedTreat,
+    TRUE ~ 0),
+    food_mile.log.z.focal=case_when(
+    item.f%in%c("Egg","Milk","Coffee") ~ food_mile.log.z,
+    TRUE ~ 0))
+
+InteractionM1.focal<-lmer(-distance~food_mile.log.z.focal*condition+initial.rank+(1|item.f)+(1|ResponseId),Distance_Combined)
+
+InteractionM2.focal<-lmer(-distance~food_mile.log.z.focal*condition+initial.rank+(1|ResponseId),Distance_Combined)
+
+NestedM1.focal <-lmer(-distance~food_mile.log.nestedCtrl.focal+food_mile.log.nestedTreat.focal+condition+initial.rank+(1|item.f)+(1|ResponseId),Distance_Combined)
+NestedM2.focal <-lmer(-distance~food_mile.log.nestedCtrl.focal+food_mile.log.nestedTreat.focal+condition+initial.rank+(1|ResponseId),Distance_Combined)
+
+
+tab_model(InteractionM1.focal,InteractionM2.focal,
+          pred.labels = c("Intercept", "Food Mileage.log_e.z","Condition [Treatment]","Initial Rank [1]","Initial Rank [2]","Initial Rank [3]","Initial Rank [4]","Initial Rank [5]","Initial Rank [6]","Initial Rank [7]", "Food Mileage.log_e.z : Condition [Treatment]"),
+          dv.labels = c("Interaction Model M1","Interaction Model M2"))
+
+# summary(InteractionM1.focal)
+# 
+# summary(lmer(-distance~food_mile.log.z*focal_contrast+initial.rank+(1|item.f)+(1|ResponseId),Distance_Combined))
+```
+
+#### Nested Models
+
+```{r}
+tab_model(NestedM1.focal,NestedM2.focal,
+          pred.labels = c("Intercept", "Food Mileage.log_e.z [Nested in Ctrl]","Food Mileage.log_e.z [Nested in Treat]","Condition [Treatment]","Initial Rank [1]","Initial Rank [2]","Initial Rank [3]","Initial Rank [4]","Initial Rank [5]","Initial Rank [6]","Initial Rank [7]"),
+          dv.labels = c("Nested Model M1","Nested Model M2"))
+# summary(InteractionM1.focal)
+# summary(NestedM1.focal)
+```
+
+
+
+## Drag Order
+
+### All Items 
+
+* A respondent-level random intercept was initially specified but removed from the final models due to zero variance contribution and singularity issues.
+* Results remained consistent when using a log10 transformation instead of the natural log.
+
+#### Interaction Models
+
+```{r}
+InteractionM1<-lmer(order~food_mile.log.z*condition+initial.rank+(1|item.f),touch_order_analysis.long_Mile.Combined)
+
+InteractionM2<-lm(order~food_mile.log.z*condition+initial.rank,touch_order_analysis.long_Mile.Combined)
+
+NestedM1 <-lmer(order~food_mile.log.nestedCtrl+food_mile.log.nestedTreat+condition+initial.rank+(1|item.f),touch_order_analysis.long_Mile.Combined)
+NestedM2 <-lm(order~food_mile.log.nestedCtrl+food_mile.log.nestedTreat+condition+initial.rank,touch_order_analysis.long_Mile.Combined)
+
+
+tab_model(InteractionM1,InteractionM2,pred.labels = c("Intercept", "Food Mileage.log_e.z","Condition [Treatment]","Initial Rank [1]","Initial Rank [2]","Initial Rank [3]","Initial Rank [4]","Initial Rank [5]","Initial Rank [6]","Initial Rank [7]", "Food Mileage.log_e.z : Condition [Treatment]"),
+          dv.labels = c("Interaction Model M1","Interaction Model M2"))
+```
+
+
+#### Nested Models
+
+```{r}
+tab_model(NestedM1,NestedM2,pred.labels = c("Intercept", "Food Mileage.log_e.z [Nested in Ctrl]","Food Mileage.log_e.z [Nested in Treat]","Condition [Treatment]","Initial Rank [1]","Initial Rank [2]","Initial Rank [3]","Initial Rank [4]","Initial Rank [5]","Initial Rank [6]","Initial Rank [7]"),
+          dv.labels = c("Nested Model M1","Nested Model M2"))
+
+```
+
+### Focal Items
+
+* When just zooming in analysis on the focal items, the beta estimates are stronger..
+
+#### Interaction Models
+
+```{r}
+touch_order_analysis.long_Mile.Combined<-touch_order_analysis.long_Mile.Combined%>%
+  mutate( focal_contrast=case_when(action.f%in%c("Egg","Coffee","Milk")&condition=="Treatment"~1,action.f%in%c("Egg","Coffee","Milk")&condition=="Control"~-1, TRUE~0),food_mile.log.nestedCtrl.focal=case_when(
+    item.f%in%c("Egg","Milk","Coffee") ~ food_mile.log.nestedCtrl,
+    TRUE ~ 0),
+    food_mile.log.nestedTreat.focal=case_when(
+    item.f%in%c("Egg","Milk","Coffee") ~ food_mile.log.nestedTreat,
+    TRUE ~ 0),
+    food_mile.log.z.focal=case_when(
+    item.f%in%c("Egg","Milk","Coffee") ~ food_mile.log.z,
+    TRUE ~ 0))
+
+InteractionM1.focal<-lmer(order~food_mile.log.z.focal*condition+initial.rank+(1|item.f),touch_order_analysis.long_Mile.Combined)
+
+InteractionM2.focal<-lm(order~food_mile.log.z.focal*condition+initial.rank,touch_order_analysis.long_Mile.Combined)
+
+NestedM1.focal <-lmer(order~food_mile.log.nestedCtrl.focal+food_mile.log.nestedTreat.focal+condition+initial.rank+(1|item.f),touch_order_analysis.long_Mile.Combined)
+NestedM2.focal <-lm(order~food_mile.log.nestedCtrl.focal+food_mile.log.nestedTreat.focal+condition+initial.rank,touch_order_analysis.long_Mile.Combined)
+
+# summary(InteractionM1.focal)
+# summary(lmer(order~food_mile.log.z*focal_contrast+initial.rank+(1|item.f),touch_order_analysis.long_Mile.Combined))
+```
+
+#### Nested Models
+
+```{r}
+tab_model(InteractionM1.focal,InteractionM2.focal,
+          pred.labels = c("Intercept", "Food Mileage.log_e.z","Condition [Treatment]","Initial Rank [1]","Initial Rank [2]","Initial Rank [3]","Initial Rank [4]","Initial Rank [5]","Initial Rank [6]","Initial Rank [7]", "Food Mileage.log_e.z : Condition [Treatment]"),
+          dv.labels = c("Interaction Model M1","Interaction Model M2"))
+
+tab_model(NestedM1.focal,NestedM2.focal,
+          pred.labels = c("Intercept", "Food Mileage.log_e.z [Nested in Ctrl]","Food Mileage.log_e.z [Nested in Treat]","Condition [Treatment]","Initial Rank [1]","Initial Rank [2]","Initial Rank [3]","Initial Rank [4]","Initial Rank [5]","Initial Rank [6]","Initial Rank [7]"),
+          dv.labels = c("Nested Model M1","Nested Model M2"))
+
+# summary(InteractionM1.focal)
+# summary(NestedM1.focal)
+```
+
+## Drag Count (Indicator)
+
+### All Items 
+
+* Results remained consistent when using a log10 transformation instead of the natural log.
+
+#### Interaction Models
+
+
+```{r}
+Interaction.DragCount.M1<-glmer(N.ind~food_mile.log.z*condition+initial.rank+(1|ResponseId)+(1|action.f),drag_and_drop_count_long.Mile.Combined,family=binomial)
+Interaction.DragCount.M2<-glmer(N.ind~food_mile.log.z*condition+initial.rank+(1|ResponseId),drag_and_drop_count_long.Mile.Combined,family=binomial)
+
+Nested.M1<-glmer(N.ind~food_mile.log.nestedCtrl+food_mile.log.nestedTreat+condition+initial.rank+(1|ResponseId)+(1|action.f),drag_and_drop_count_long.Mile.Combined,family="binomial")
+Nested.M2<-glmer(N.ind~food_mile.log.nestedCtrl+food_mile.log.nestedTreat+condition+initial.rank+(1|ResponseId),drag_and_drop_count_long.Mile.Combined,family="binomial")
+
+tab_model(Interaction.DragCount.M1,Interaction.DragCount.M2,
+          pred.labels = c("Intercept", "Food Mileage.log_e.z","Condition [Treatment]","Initial Rank [1]","Initial Rank [2]","Initial Rank [3]","Initial Rank [4]","Initial Rank [5]","Initial Rank [6]","Initial Rank [7]", "Food Mileage.log_e.z : Condition [Treatment]"),
+          dv.labels = c("Interaction Model M1","Interaction Model M2"),transform=NULL)
+```
+
+#### Nested Models
+
+
+```{r}
+tab_model(Nested.M1,Nested.M2,
+          pred.labels = c("Intercept", "Food Mileage.log_e.z [Nested in Ctrl]","Food Mileage.log_e.z [Nested in Treat]","Condition [Treatment]","Initial Rank [1]","Initial Rank [2]","Initial Rank [3]","Initial Rank [4]","Initial Rank [5]","Initial Rank [6]","Initial Rank [7]"),
+          dv.labels = c("Nested Model M1","Nested Model M2"),transform=NULL)
+```
+
+### Focal Items
+
+* Results shifted to align more closely with our hypotheses when the analysis focused specifically on the focal items...
+  * In particular, we have different significant predictors..
+
+#### Interaction Models
+
+```{r}
+drag_and_drop_count_long.Mile.Combined<-drag_and_drop_count_long.Mile.Combined%>%
+  mutate(focal_contrast=case_when(action.f%in%c("Egg","Coffee","Milk")&condition=="Treatment"~1,action.f%in%c("Egg","Coffee","Milk")&condition=="Control"~-1, TRUE~0),food_mile.log.nestedCtrl.focal=case_when(
+    item.f%in%c("Egg","Milk","Coffee") ~ food_mile.log.nestedCtrl,
+    TRUE ~ 0),
+    food_mile.log.nestedTreat.focal=case_when(
+    item.f%in%c("Egg","Milk","Coffee") ~ food_mile.log.nestedTreat,
+    TRUE ~ 0),
+    food_mile.log.z.focal=case_when(
+    item.f%in%c("Egg","Milk","Coffee") ~ food_mile.log.z,
+    TRUE ~ 0))
+
+Interaction.DragCountFocal.M1<-glmer(N.ind~food_mile.log.z.focal*condition+initial.rank+(1|ResponseId)+(1|action.f),drag_and_drop_count_long.Mile.Combined,family=binomial)
+Interaction.DragCountFocal.M2<-glmer(N.ind~food_mile.log.z.focal*condition+initial.rank+(1|ResponseId),drag_and_drop_count_long.Mile.Combined,family=binomial)
+
+NestedFocal.M1<-glmer(N.ind~food_mile.log.nestedCtrl.focal+food_mile.log.nestedTreat.focal+condition+initial.rank+(1|ResponseId)+(1|action.f),drag_and_drop_count_long.Mile.Combined,family="binomial")
+NestedFocal.M2<-glmer(N.ind~food_mile.log.nestedCtrl.focal+food_mile.log.nestedTreat.focal+condition+initial.rank+(1|ResponseId),drag_and_drop_count_long.Mile.Combined,family="binomial")
+
+# NestedFocal.M3<-glmer(N.ind~food_mile.log.nestedCtrl+food_mile.log.nestedTreat+condition+initial.rank+(1|ResponseId)+(1|action.f),drag_and_drop_count_long.Mile.Combined%>%filter(item.f%in%c("Egg","Milk","Coffee")),family="binomial")
+# NestedFocal.M4<-glmer(N.ind~food_mile.log.nestedCtrl+food_mile.log.nestedTreat+condition+initial.rank+(1|ResponseId),drag_and_drop_count_long.Mile.Combined%>%filter(item.f%in%c("Egg","Milk","Coffee")),family="binomial")
+
+tab_model(Interaction.DragCountFocal.M1,Interaction.DragCountFocal.M2,
+          pred.labels = c("Intercept", "Food Mileage.log_e.z","Condition [Treatment]","Initial Rank [1]","Initial Rank [2]","Initial Rank [3]","Initial Rank [4]","Initial Rank [5]","Initial Rank [6]","Initial Rank [7]", "Food Mileage.log_e.z : Condition [Treatment]"),
+          dv.labels = c("Interaction Model M1","Interaction Model M2"),transform=NULL)
+
+# summary(NestedFocal.M1)
+# summary(glmer(N.ind~food_mile.log*focal_contrast+initial.rank+(1|ResponseId)+(1|action.f),drag_and_drop_count_long.Mile.Combined,family=binomial))
+```
+
+#### Nested Models
+
+```{r}
+tab_model(NestedFocal.M1,NestedFocal.M2,
+          pred.labels = c("Intercept", "Food Mileage.log_e.z [Nested in Ctrl]","Food Mileage.log_e.z [Nested in Treat]","Condition [Treatment]","Initial Rank [1]","Initial Rank [2]","Initial Rank [3]","Initial Rank [4]","Initial Rank [5]","Initial Rank [6]","Initial Rank [7]"),
+          dv.labels = c("Nested Model M1","Nested Model M2"),transform=NULL)
+summary(Interaction.DragCountFocal.M1)
+summary(NestedFocal.M1)
+```
+
+
+
+
+
+

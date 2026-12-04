@@ -1,0 +1,44 @@
+StartDate,EndDate,Status,Progress,Duration (in seconds),Finished,RecordedDate,ResponseId,DistributionChannel,UserLanguage,Q_RecaptchaScore,rank_1,rank_2,rank_4,rank_5,rank_6,t_rank_First Click,t_rank_Last Click,t_rank_Page Submit,t_rank_Click Count,knowledge,t_knowledge_First Click,t_knowledge_Last Click,t_knowledge_Page Submit,t_knowledge_Click Count,importance,t_importance_First Click,t_importance_Last Click,t_importance_Page Submit,t_importance_Click Count,t_feedback_First Click,t_feedback_Last Click,t_feedback_Page Submit,t_feedback_Click Count,RID,Source,RankCount,RankProcess
+Start Date,End Date,Response Type,Progress,Duration (in seconds),Finished,Recorded Date,Response ID,Distribution Channel,User Language,Q_RecaptchaScore,"Please consider the following 5 actions and rank how effective you think these actions are at reducing annual carbon emissions. To rank them, click and drag each action into the order of most effective (at the top) to least effective (at the bottom).
+
+
+
+Remember, the ""most effective"" action is the one that you believe has the largest annual impact on mitigating climate change.
+
+
+
+If you are not sure, please give your best guess. - The average American reduces their home electricity usage by 75%.","Please consider the following 5 actions and rank how effective you think these actions are at reducing annual carbon emissions. To rank them, click and drag each action into the order of most effective (at the top) to least effective (at the bottom).
+
+
+
+Remember, the ""most effective"" action is the one that you believe has the largest annual impact on mitigating climate change.
+
+
+
+If you are not sure, please give your best guess. - The average American reduces their waste (garbage) by 25%.","Please consider the following 5 actions and rank how effective you think these actions are at reducing annual carbon emissions. To rank them, click and drag each action into the order of most effective (at the top) to least effective (at the bottom).
+
+
+
+Remember, the ""most effective"" action is the one that you believe has the largest annual impact on mitigating climate change.
+
+
+
+If you are not sure, please give your best guess. - The average American reduces meat consumption by 50%.","Please consider the following 5 actions and rank how effective you think these actions are at reducing annual carbon emissions. To rank them, click and drag each action into the order of most effective (at the top) to least effective (at the bottom).
+
+
+
+Remember, the ""most effective"" action is the one that you believe has the largest annual impact on mitigating climate change.
+
+
+
+If you are not sure, please give your best guess. - The average American lives car-free.","Please consider the following 5 actions and rank how effective you think these actions are at reducing annual carbon emissions. To rank them, click and drag each action into the order of most effective (at the top) to least effective (at the bottom).
+
+
+
+Remember, the ""most effective"" action is the one that you believe has the largest annual impact on mitigating climate change.
+
+
+
+If you are not sure, please give your best guess. - The average American takes one less long-haul round-trip flight.",Timing - First Click,Timing - Last Click,Timing - Page Submit,Timing - Click Count,"Compared to others, how much do you know about different ways that individuals can help mitigate climate change?",Timing - First Click,Timing - Last Click,Timing - Page Submit,Timing - Click Count,How important is the issue of climate change to you personally?,Timing - First Click,Timing - Last Click,Timing - Page Submit,Timing - Click Count,Timing - First Click,Timing - Last Click,Timing - Page Submit,Timing - Click Count,RID,Source,RankCount,RankProcess
+2024-09-11 17:43:06,2024-09-11 17:43:22,0,100,16,1,2024-09-11 17:43:23,R_3Et2Lxs5dDuJczk,anonymous,EN,1,2,3,1,4,5,0,0,6.37,0,5,0.687,0.687,1.423,1,5,0.729,0.729,1.517,1,0,0,1.566,0,,,3,"{0, 11,30,32,33,34} {2661, 30,11,32,33,34} {4100, 11,32,30,33,34} {5375, 32,11,30,33,34}"
+2024-09-11 17:42:10,2024-09-11 17:50:45,0,100,514,1,2024-09-11 17:50:45,R_6X4ImzybTdgIp7b,anonymous,EN,0.699999988079071,2,3,1,4,5,0,0,7.946,0,5,0.835,0.835,1.566,1,5,0.715,0.715,1.426,1,0,0,50.718,0,,,3,"{0, 11,30,32,33,34} {3589, 30,11,32,33,34} {5362, 11,32,30,33,34} {6695, 32,11,30,33,34}"
